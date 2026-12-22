@@ -291,15 +291,15 @@ export function TreeSection() {
   // the panel opens over the right edge: whom it covers comes back into sight, but not under a double click
   const latest = useRef({ v, layout });
   latest.current = { v, layout };
-  /** Counts pans and zooms: whoever moved the picture meanwhile knows better. */
+  /** Counts presses, pans and zooms: whoever touched the picture meanwhile must not have it moved away. */
   const moves = useRef(0);
   useEffect(() => {
     if (selected === null) return;
-    const before = moves.current;
+    const [before, was] = [moves.current, latest.current.layout];
     const t = setTimeout(() => {
       const { v, layout } = latest.current;
       const r = area.current?.getBoundingClientRect();
-      if (!r || !layout || drag.current || moves.current !== before) return;
+      if (!r || !layout || drag.current || moves.current !== before || layout !== was) return;
       // a card larger than the window stays where it is
       const shift = (at: number, size: number, room: number): number => (size > room - 2 * PAD ? 0 : Math.min(Math.max(at, PAD), room - PAD - size) - at);
       // a person may be drawn twice: the nearest card counts
@@ -377,7 +377,7 @@ export function TreeSection() {
       <MenuButton icon="save" title="Напечатать древо, сохранить в PDF или картинкой" label="Печать и сохранение" items={[{ label: 'Печать и PDF…', icon: 'print', disabled: !svg, run: () => setDialog('print') }, { label: 'Картинка PNG…', disabled: !svg, run: () => out(async () => bridge.exportPng(name, await svgToPng(forFile(), W + PAD * 2, H + PAD * 2))) }, { label: 'Картинка SVG…', disabled: !svg, run: () => out(() => bridge.exportText(name, 'svg', forFile())) }]} />
     </Toolbar>
     {rootGuessed && root !== null && <div className="tree-note"><span>Главный человек не выбран. Пока древо построено от записи «{m.fullName(root)}»: это её прямая линия.</span><Btn onClick={() => setRoot(root)}>Оставить</Btn><Btn onClick={() => document.querySelector<HTMLInputElement>('.wide-pick input')?.focus()}>Выбрать другого</Btn></div>}
-    <div className="canvas" ref={area} tabIndex={0} role="application" aria-label="Древо" style={{ background: style.background ?? undefined }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onKeyDown={step}
+    <div className="canvas" ref={area} tabIndex={0} role="application" aria-label="Древо" style={{ background: style.background ?? undefined }} onPointerDownCapture={() => { moves.current++; }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onKeyDown={step}
       onDoubleClick={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) show({ kind: 'card', table: T.Person, guid: m.guidOf(T.Person, p)! }); }} onContextMenu={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) { e.preventDefault(); select(T.Person, p); setCtx({ x: e.clientX, y: e.clientY, id: p }); } }}>
       {root === null && <Empty title="Древо пока пустое"><Btn icon="plus" kind="primary" onClick={() => show({ kind: 'card', table: T.Person, guid: null })}>Первый человек</Btn></Empty>}
       <div className="drawing" ref={drawing} style={{ transform: css(v) }}>

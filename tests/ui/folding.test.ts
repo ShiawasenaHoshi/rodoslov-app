@@ -63,6 +63,8 @@ beforeAll(async () => {
   w.on('pageerror', (e) => problems.push(e.message));
   w.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   await w.locator('.shell').waitFor();
+  // as small as the window gets: the side panel covers part of the tree here
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1024, 720));
   await w.locator('.sidebar button', { hasText: 'Древо' }).first().click();
 }, 60000);
 afterAll(() => { crash(app.process().pid!); removeDir(dir); });
@@ -107,6 +109,24 @@ test('a branch opens and closes in place, step by step', async () => {
   expect(await w.locator('.leaving').count()).toBe(0);
   const back = await middle(card('Дед'));
   expect(Math.hypot(back[0] - own[0], back[1] - own[1])).toBeLessThan(2);
+}, 60000);
+
+test('a card the side panel would cover comes back into sight', async () => {
+  await w.locator('.canvas').focus();
+  await w.keyboard.press('Escape');
+  await w.locator('.inspector').waitFor({ state: 'detached' });
+  const area = (await w.locator('.canvas').boundingBox())!;
+  const [x, y] = await middle(card('Герой'));
+  // pull it to the right edge by an empty spot
+  const spot = await w.evaluate(([l, t, r, b]) => { for (let py = t! + 20; py < b! - 80; py += 15) for (let px = l! + 20; px < r! - 20; px += 15) { const e = document.elementFromPoint(px, py); if (e && !e.closest('[data-node], button')) return [px, py]; } return null; }, [area.x, area.y, area.x + area.width, area.y + area.height]);
+  await w.mouse.move(spot![0]!, spot![1]!);
+  await w.mouse.down();
+  await w.mouse.move(spot![0]! + area.x + area.width - 60 - x, spot![1]! + area.y + area.height / 2 - y, { steps: 5 });
+  await w.mouse.up();
+  const [cx, cy] = await middle(card('Герой'));
+  await w.mouse.click(cx, cy);
+  await w.locator('.inspector').waitFor();
+  await expect.poll(async () => { const c = (await w.locator('.canvas').boundingBox())!, b = (await card('Герой').boundingBox())!; return b.x >= c.x && b.x + b.width <= c.x + c.width; }).toBe(true);
 }, 60000);
 
 test('everything unfolds and folds from the buttons and from the menu', async () => {
