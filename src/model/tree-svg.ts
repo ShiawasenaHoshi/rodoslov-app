@@ -3,6 +3,7 @@ import type { Model } from './model.ts';
 import type { Chart } from './charts.ts';
 import { plural } from './dates-util.ts';
 import { LABEL_ROW } from './tree-layout.ts';
+import { maidenSurname } from './maiden.ts';
 import type { TreeBranch, TreeLayout, TreeLink, TreeNode } from './tree-layout.ts';
 
 /** Drawing a tree or a chart as a standalone SVG, for export and printing; the screen reuses `nodeLines` and `nodeContent`. */
@@ -26,6 +27,8 @@ export interface TreeStyle {
   /** Marriage dates on the lines, arrow numbers, counters of closed branches. */
   smallFontSize: number;
   fields: NodeField[];
+  /** Women go by the surname they were born with, or by none when it is not known. */
+  maiden?: boolean;
   colorBy: 'sex' | 'clan' | 'none';
   maleFill: string; femaleFill: string; unknownFill: string;
   maleBorder: string; femaleBorder: string; unknownBorder: string;
@@ -102,7 +105,8 @@ export const measureFor = (style: TreeStyle): Measure => (/georgia|times|(^|[^-]
 export interface NodeLine { text: string; size: number; bold: boolean; muted: boolean }
 export interface PlacedLine extends NodeLine { /** Baseline, counted from the box's top left corner. */ x: number; y: number; anchor: 'start' | 'middle' }
 
-function fieldValue(m: Model, p: number, f: NodeField): string {
+function fieldValue(m: Model, p: number, f: NodeField, style: TreeStyle): string {
+  const own = style.maiden && m.persons.get(p)?.sex === 2;
   const event = (id: number | null): string => {
     if (id === null) return '';
     const place = m.eventPlace(id);
@@ -110,9 +114,10 @@ function fieldValue(m: Model, p: number, f: NodeField): string {
   };
   switch (f.field) {
     case 'photo': return '';
-    case 'surname': return m.surname(p) || m.birthSurname(p);
+    // a name must not vanish altogether: with nothing else known the husband's surname stays
+    case 'surname': return (own && (maidenSurname(m, p) || (style.fields.some((x) => (x.field === 'givenName' && m.givenName(p)) || (x.field === 'patronymic' && m.patronymic(p))) ? ' ' : ''))) || m.surname(p) || m.birthSurname(p);
     // shown only when it differs, as on the person card
-    case 'birthSurname': { const b = m.birthSurname(p); return b !== m.surname(p) && m.surname(p) ? b : ''; }
+    case 'birthSurname': { if (own) return ''; const b = m.birthSurname(p); return b !== m.surname(p) && m.surname(p) ? b : ''; }
     case 'givenName': return m.givenName(p);
     case 'patronymic': return m.patronymic(p);
     case 'lifeYears': return m.lifeYears(p);
@@ -130,7 +135,7 @@ export function nodeLines(m: Model, person: number, style: TreeStyle): NodeLine[
   for (const f of style.fields) {
     if (f.field === 'photo') continue;
     if (!f.sameLine) open = false;
-    const v = fieldValue(m, person, f).replace(/\s+/g, ' ').trim();
+    const v = fieldValue(m, person, f, style).replace(/\s+/g, ' ').trim();
     if (!v) continue;
     const text = `${f.prefix ?? (f.field === 'birth' ? 'р. ' : f.field === 'death' ? 'ум. ' : '')}${v}${f.suffix ?? ''}`;
     if (f.sameLine && open) out.at(-1)!.text += ` ${text}`;

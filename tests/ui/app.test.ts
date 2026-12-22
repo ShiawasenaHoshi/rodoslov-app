@@ -37,7 +37,7 @@ afterAll(() => { crash(app.process().pid!); removeDir(dir); });
 
 test('a relative is added, edited, undone, redone and saved into the same file', async () => {
   await pickPerson('Пушкин Лев Сергеевич');
-  await w.locator('.inspector').getByRole('button', { name: 'Родственник' }).click();
+  await w.locator('.inspector').getByRole('button', { name: 'Добавить' }).click();
   await w.getByRole('menuitem', { name: 'Сын', exact: true }).click();
   await row('Имя').fill('Тест');
   await row('Дата').fill('12.03.1840');
@@ -82,6 +82,24 @@ test('the tree adds a parent from a node and shows every view', async () => {
     await expect.poll(() => w.locator('.canvas .svg > svg').count()).toBe(1);
   }
   await view.selectOption('direct');
+}, 60000);
+
+test('the panel goes back to the person before and closes, giving its room away', async () => {
+  const head = () => w.locator('.insp-head h2').innerText();
+  await pickPerson('Пушкин Лев Сергеевич');
+  await w.locator('.inspector .plink').first().waitFor();
+  const [was, name] = [await head(), await w.locator('.inspector .plink').first().evaluate((e) => e.firstChild!.textContent)];
+  expect((await w.locator('.inspector .insp h3').allInnerTexts()).slice(0, 2).map((x) => x.toLowerCase())).toEqual(['даты', 'родители']);
+  await w.locator('.inspector .plink').first().click();
+  await expect.poll(head).toBe(name);
+  await w.locator('.insp-top').getByRole('button', { name: 'Назад' }).click();
+  await expect.poll(head).toBe(was);
+  const width = () => w.locator('.section').evaluate((e) => e.getBoundingClientRect().width);
+  const narrow = await width();
+  await w.locator('.insp-head h2').click();
+  await w.keyboard.press('Escape');
+  await w.locator('.inspector').waitFor({ state: 'detached' });
+  expect(await width()).toBeGreaterThan(narrow + 300);
 }, 60000);
 
 test('side branches unfold under the pointer and fold back; search unfolds the way', async () => {
@@ -150,7 +168,7 @@ test('a card with typed text asks before it closes', async () => {
 
 test('a spouse comes with the wedding; an event added to a person leaves the person open', async () => {
   await pickPerson('Пушкин Тест Львович');
-  await w.locator('.inspector').getByRole('button', { name: 'Родственник' }).click();
+  await w.locator('.inspector').getByRole('button', { name: 'Добавить' }).click();
   await w.getByRole('menuitem', { name: 'Жена', exact: true }).click();
   await row('Имя').fill('Невеста');
   await row('Дата').fill('5 мая 1865');
@@ -159,7 +177,8 @@ test('a spouse comes with the wedding; an event added to a person leaves the per
   await w.locator('dialog button[type=submit]').click();
   await expect.poll(() => w.locator('.insp-head h2').innerText()).toContain('Невеста');
   await expect.poll(() => w.locator('.inspector').innerText()).toMatch(/05\.05\.1865[\s\S]*/);
-  await w.locator('.inspector').getByRole('button', { name: 'Добавить событие' }).click();
+  await w.locator('.inspector').getByRole('button', { name: 'Добавить' }).click();
+  await w.getByRole('menuitem', { name: 'Событие…' }).click();
   const types = await w.getByLabel('Тип события').locator('option').allInnerTexts();
   expect(types.length).toBeGreaterThan(20);
   expect(types.filter((t) => /^Тип \d/.test(t))).toEqual([]);
@@ -198,7 +217,8 @@ test('new scans are shown at once, a scan that is already here is not added agai
   expect(await count()).toBe(n + 2);
   // attached to a person it is linked, not copied
   await pickPerson('Пушкин Тест Львович');
-  await w.locator('.inspector').getByRole('button', { name: /окумент/ }).first().click();
+  await w.locator('.inspector').getByRole('button', { name: 'Добавить' }).click();
+  await w.getByRole('menuitem', { name: 'Документ…' }).click();
   await w.getByRole('button', { name: 'Загрузить новые файлы…' }).click();
   await pick(['again.jpg']);
   await expect.poll(() => w.locator('.toasts').innerText()).toContain('Прикреплён имеющийся');

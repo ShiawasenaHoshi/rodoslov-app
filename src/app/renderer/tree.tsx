@@ -16,7 +16,7 @@ import { isImage, useObjectMenu, useRelativeMenu } from './inspector.tsx';
 import { Toolbar } from './lists.tsx';
 import { PAPER } from './reports.tsx';
 import { useDoc } from './store.tsx';
-import { Btn, Check, Dialog, Empty, MenuButton, MenuList, Picker, Row, Segmented, Select, Text } from './ui.tsx';
+import { Btn, Check, Dialog, Empty, MenuButton, MenuList, Picker, Row, Segmented, Select, Text, useDismiss } from './ui.tsx';
 
 const PAD = 16;
 /** One object for every render: a fresh `{}` would redo the layout each time. */
@@ -24,8 +24,8 @@ interface Fold { mode: 'open' | 'direct'; toggled: string[] }
 const NO_FOLDS: Record<string, Fold> = {};
 const DIRECT: Fold = { mode: 'direct', toggled: [] };
 type View = TreeKind | 'fan' | 'circle' | 'descCircle' | 'butterfly';
-interface Conf { view: View; up: number | null; down: number | null; direction: TreeDirection; spouses: boolean; adopted: AdoptedMode; hideChildless: boolean; hideDivorced: boolean; hideUnofficial: boolean; preset: string; fields: NodeFieldName[]; marriageDates: boolean; ribbon: boolean; width: number; font: number; placeholders: boolean }
-const BASE: Conf = { view: 'all', up: null, down: null, direction: 'down', spouses: true, adopted: 'show', hideChildless: false, hideDivorced: false, hideUnofficial: false, preset: 'auto', fields: ['photo', 'surname', 'givenName', 'patronymic', 'lifeYears'], marriageDates: true, ribbon: true, width: 150, font: 12, placeholders: false };
+interface Conf { view: View; up: number | null; down: number | null; direction: TreeDirection; spouses: boolean; adopted: AdoptedMode; hideChildless: boolean; hideDivorced: boolean; hideUnofficial: boolean; preset: string; fields: NodeFieldName[]; marriageDates: boolean; ribbon: boolean; width: number; font: number; placeholders: boolean; maiden: boolean }
+const BASE: Conf = { view: 'all', up: null, down: null, direction: 'down', spouses: true, adopted: 'show', hideChildless: false, hideDivorced: false, hideUnofficial: false, preset: 'auto', fields: ['photo', 'surname', 'givenName', 'patronymic', 'lifeYears'], marriageDates: true, ribbon: true, width: 150, font: 12, placeholders: false, maiden: true };
 const VIEWS: readonly (readonly [View, string])[] = [['direct', 'Предки и потомки'], ['directSiblings', 'С братьями и сёстрами'], ['ancestors', 'Предки'], ['descendants', 'Потомки'], ['blood', 'Кровные родственники'], ['all', 'Все родственники'], ['maleLine', 'Мужская линия'], ['femaleLine', 'Женская линия'], ['fan', 'Веер предков'], ['circle', 'Круг предков'], ['descCircle', 'Круг потомков'], ['butterfly', 'Бабочка']];
 const CHARTS: ReadonlySet<View> = new Set<View>(['fan', 'circle', 'descCircle', 'butterfly']);
 const FIELD_LABELS: readonly (readonly [NodeFieldName, string])[] = [['photo', 'Фото'], ['surname', 'Фамилия'], ['birthSurname', 'Фамилия при рождении'], ['givenName', 'Имя'], ['patronymic', 'Отчество'], ['lifeYears', 'Годы жизни'], ['birth', 'Рождение: дата и место'], ['death', 'Смерть: дата и место'], ['occupation', 'Занятие']];
@@ -172,11 +172,12 @@ export function TreeSection() {
   const setFold = (mode: Fold['mode'], s: Iterable<string>) => setSetting('folds', { ...folds, [foldKey]: { mode, toggled: [...s] } });
   const [dialog, setDialog] = useState<'look' | 'print' | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
+  const ctxRef = useDismiss(ctx !== null, () => setCtx(null));
   const chartView = CHARTS.has(c.view);
   const selected = sel?.table === T.Person ? selId : null;
   const hasPhoto = c.fields.includes('photo');
 
-  const styled = (base: TreeStyle): TreeStyle => ({ ...base, fontSize: c.font, smallFontSize: Math.max(8, c.font - 2), marriageDates: c.marriageDates, mourningRibbon: c.ribbon, fields: FIELD_LABELS.filter(([f]) => c.fields.includes(f)).map(([f]) => ({ field: f, ...FIELD_STYLE[f] })) });
+  const styled = (base: TreeStyle): TreeStyle => ({ ...base, maiden: c.maiden, fontSize: c.font, smallFontSize: Math.max(8, c.font - 2), marriageDates: c.marriageDates, mourningRibbon: c.ribbon, fields: FIELD_LABELS.filter(([f]) => c.fields.includes(f)).map(([f]) => ({ field: f, ...FIELD_STYLE[f] })) });
   const style = useMemo(() => styled(c.preset === 'auto' ? autoPreset(dark) : (STYLE_PRESETS[c.preset] ?? STYLE_PRESETS.light!).style), [JSON.stringify(c), dark]); // eslint-disable-line
   const size = useMemo(() => {
     const lines = c.fields.filter((f) => !['photo', 'patronymic', 'birthSurname'].includes(f)).length + c.fields.filter((f) => f === 'birth' || f === 'death').length;
@@ -279,7 +280,7 @@ export function TreeSection() {
   useEffect(() => {
     const el = area.current;
     if (!el) return;
-    const wheel = (e: WheelEvent) => { e.preventDefault(); const r = el.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); else { land(); setV((o) => ({ ...o, x: o.x - e.deltaX, y: o.y - e.deltaY })); } };
+    const wheel = (e: WheelEvent) => { e.preventDefault(); moves.current++; const r = el.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); else { land(); setV((o) => ({ ...o, x: o.x - e.deltaX, y: o.y - e.deltaY })); } };
     el.addEventListener('wheel', wheel, { passive: false });
     const print = () => setDialog('print');
     const all = (e: Event) => { if ((e as CustomEvent<boolean>).detail) { if (canFold) foldAll(); } else if (canUnfold) unfoldAll(); };
@@ -287,6 +288,28 @@ export function TreeSection() {
     window.addEventListener('rodoslov:fold', all);
     return () => { el.removeEventListener('wheel', wheel); window.removeEventListener('rodoslov:fold', all); window.removeEventListener('rodoslov:print', print); };
   });
+  // the panel opens over the right edge: whom it covers comes back into sight, but not under a double click
+  const latest = useRef({ v, layout });
+  latest.current = { v, layout };
+  /** Counts pans and zooms: whoever moved the picture meanwhile knows better. */
+  const moves = useRef(0);
+  useEffect(() => {
+    if (selected === null) return;
+    const before = moves.current;
+    const t = setTimeout(() => {
+      const { v, layout } = latest.current;
+      const r = area.current?.getBoundingClientRect();
+      if (!r || !layout || drag.current || moves.current !== before) return;
+      // a card larger than the window stays where it is
+      const shift = (at: number, size: number, room: number): number => (size > room - 2 * PAD ? 0 : Math.min(Math.max(at, PAD), room - PAD - size) - at);
+      // a person may be drawn twice: the nearest card counts
+      const [near] = layout.nodes.filter((x) => x.person === selected).map((n) => ({ dx: shift(v.x + n.x * v.k, n.w * v.k, r.width), dy: shift(v.y + n.y * v.k, n.h * v.k, r.height - BAR) })).sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy));
+      if (!near) return;
+      const { dx, dy } = near;
+      if (Math.abs(dx) + Math.abs(dy) > 1) fly(v, { ...v, x: v.x + dx, y: v.y + dy });
+    }, 420);
+    return () => clearTimeout(t);
+  }, [selected, picks]); // eslint-disable-line
   const personAt = (e: { clientX: number; clientY: number; target: EventTarget }): number | null => {
     if (chart) { const p = (e.target as Element).closest('[data-person]'); return p ? Number(p.getAttribute('data-person')) : null; }
     const r = area.current!.getBoundingClientRect();
@@ -294,7 +317,7 @@ export function TreeSection() {
     return layout?.nodes.find((n) => x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h)?.person ?? null;
   };
   const down = (e: RPointerEvent<HTMLDivElement>) => { if (onButton(e) || e.button !== 0) return; land(); e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y, moved: false }; };
-  const move = (e: RPointerEvent) => { const d = drag.current; if (!d) return; if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true; if (d.moved) setV((o) => ({ ...o, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y })); };
+  const move = (e: RPointerEvent) => { const d = drag.current; if (!d) return; if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true; if (d.moved) moves.current++; if (d.moved) setV((o) => ({ ...o, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y })); };
   const up = (e: RPointerEvent) => { const d = drag.current; drag.current = null; if (!d || d.moved) return; const t = document.elementFromPoint(e.clientX, e.clientY); const p = personAt({ clientX: e.clientX, clientY: e.clientY, target: t ?? e.target }); if (p !== null) select(T.Person, p); };
   const step = (e: React.KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
@@ -368,7 +391,7 @@ export function TreeSection() {
         <i /><Btn kind="ghost" icon="fit" title="Всё древо в окне (0)" onClick={fit} /><Btn kind="ghost" icon="people" title="К главному человеку" onClick={() => goHome(centred(root, Math.max(v.k, 0.6)) ?? fitted())} />
         {layout && <><i /><Btn kind="ghost" icon="fold" title="Свернуть всё: оставить предков и потомков главного человека" disabled={!canFold} onClick={foldAll}><span>Свернуть всё</span></Btn><Btn kind="ghost" icon="unfold" title="Развернуть всё: показать все ветки" disabled={!canUnfold} onClick={unfoldAll}><span>Развернуть всё</span></Btn></>}
       </div>}
-      {ctx && <div className="ctx" style={{ left: Math.min(ctx.x, innerWidth - 250), top: Math.min(ctx.y, innerHeight - 330) }}><MenuList items={objectMenu(T.Person, ctx.id)} close={() => setCtx(null)} /></div>}
+      {ctx && <div className="ctx" ref={ctxRef} style={{ left: Math.min(ctx.x, innerWidth - 250), top: Math.min(ctx.y, innerHeight - 330) }}><MenuList items={objectMenu(T.Person, ctx.id)} close={() => setCtx(null)} /></div>}
     </div>
     {dialog === 'look' && <Look c={c} set={set} onClose={() => setDialog(null)} />}
     {dialog === 'print' && svg && <PrintDialog name={name} svg={forFile()} w={W} h={H} nodes={layout?.nodes ?? []} onClose={() => setDialog(null)} />}
@@ -385,7 +408,7 @@ function Look({ c, set, onClose }: { c: Conf; set: (p: Partial<Conf>) => void; o
       <Row label="Показывать"><div className="checks"><Check value={c.spouses} onChange={(spouses) => set({ spouses })}>Супругов</Check><Check value={!c.hideChildless} onChange={(x) => set({ hideChildless: !x })}>Бездетные браки</Check><Check value={!c.hideDivorced} onChange={(x) => set({ hideDivorced: !x })}>Бывших супругов</Check><Check value={!c.hideUnofficial} onChange={(x) => set({ hideUnofficial: !x })}>Неофициальные пары</Check><Check value={c.placeholders} onChange={(placeholders) => set({ placeholders })}>Пустые карточки вместо скрытых фильтром</Check></div></Row>
       <Row label="Приёмные дети"><Segmented label="Приёмные дети" value={c.adopted} options={[['show', 'Показывать'], ['asBlood', 'Как родных'], ['hide', 'Скрыть']]} onChange={(adopted) => set({ adopted })} /></Row></>}
     <Row label="Оформление"><Select label="Оформление" value={c.preset} options={[['auto', 'Как у приложения'], ...Object.entries(STYLE_PRESETS).map(([k, s]) => [k, s.title] as const)]} onChange={(preset) => set({ preset })} /></Row>
-    <Row label="В карточке"><div className="checks">{FIELD_LABELS.map(([f, l]) => <Check key={f} value={c.fields.includes(f)} onChange={(x) => set({ fields: x ? [...c.fields, f] : c.fields.filter((y) => y !== f) })}>{l}</Check>)}{!chart && <><Check value={c.ribbon} onChange={(ribbon) => set({ ribbon })}>Лента у умерших</Check><Check value={c.marriageDates} onChange={(marriageDates) => set({ marriageDates })}>Год свадьбы</Check></>}</div></Row>
+    <Row label="В карточке"><div className="checks">{FIELD_LABELS.map(([f, l]) => <Check key={f} value={c.fields.includes(f)} onChange={(x) => set({ fields: x ? [...c.fields, f] : c.fields.filter((y) => y !== f) })}>{l}</Check>)}<Check value={c.maiden} onChange={(maiden) => set({ maiden })}>У женщин девичья фамилия</Check>{!chart && <><Check value={c.ribbon} onChange={(ribbon) => set({ ribbon })}>Лента у умерших</Check><Check value={c.marriageDates} onChange={(marriageDates) => set({ marriageDates })}>Год свадьбы</Check></>}</div></Row>
     {!chart && <p className="muted small">У каждой боковой ветки свой цвет, штрихом — усыновление, точками — сомнительное родство (достоверность 3 и ниже).</p>}
     {!chart && <Row label="Ширина карточки"><input type="range" min={100} max={280} step={10} value={c.width} aria-label="Ширина карточки" onChange={(e) => set({ width: Number(e.target.value) })} /></Row>}
     <Row label="Размер шрифта"><input type="range" min={9} max={18} value={c.font} aria-label="Размер шрифта" onChange={(e) => set({ font: Number(e.target.value) })} /></Row>

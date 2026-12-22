@@ -79,7 +79,8 @@ test('off by default, then reads, then edits in front of the user', async () => 
   await expect.poll(async () => (await call('update_person', { id, occupation: 'мельник' })).error).toBe(false);
 
   // the same goes for any other form
-  await w.locator('.inspector').getByRole('button', { name: 'Добавить источник' }).first().click();
+  await w.locator('.inspector').getByRole('button', { name: 'Добавить' }).click();
+  await w.getByRole('menuitem', { name: 'Источник…' }).click();
   await w.locator('dialog textarea').fill('Недописанная цитата');
   await expect.poll(async () => (await call('update_person', { id, occupation: 'пекарь' })).text).toContain('недописанным');
   expect(await w.locator('dialog textarea').inputValue()).toBe('Недописанная цитата');

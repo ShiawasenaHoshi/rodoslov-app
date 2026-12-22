@@ -36,6 +36,8 @@ export interface App {
   /** Row id of the selected object in this snapshot, or null. */
   selId: number | null;
   go(section: Section): void; select(table: number, id: number | null, section?: Section): void; back(): void; forward(): void;
+  /** To the object shown before in this section, or null when there was none. */
+  trail: (() => void) | null;
   dialogs: readonly Dlg[]; show(d: Dlg): void; hide(): void;
   setDoc(d: DocState | null): void;
   /** Runs edits as one undoable step; null when it failed (a toast has told why). */
@@ -131,7 +133,10 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
     if (show && HOME[show.table]) push({ section: HOME[show.table]!, sel: show });
   }), [setDoc, toast, push]);
 
+  let before = -1;
+  for (let i = hist.at - 1; i >= 0 && hist.list[i]!.section === nav.section && before < 0; i--) { const s = hist.list[i]!.sel; if (s && s.guid !== nav.sel?.guid && m?.meta(s.guid)) before = i; }
   const app: App = {
+    trail: before < 0 ? null : () => setHist((h) => ({ ...h, at: before })),
     doc, m, section: nav.section, sel: nav.sel, selId, dialogs, toasts, toast, attempt, setDoc, setSetting, filtered, filter, setFilter, root, rootGuessed, picks,
     busy: pending > 0,
     setting: <X,>(k: string, d: X) => (conf[k] === undefined ? d : (conf[k] as X)),
