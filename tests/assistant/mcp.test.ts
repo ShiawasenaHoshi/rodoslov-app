@@ -64,10 +64,11 @@ describe('protocol', () => {
     expect(all.map((x) => x.text)).toEqual(Array.from({ length: 40 }, (_, i) => `№${i} ё "«»\n`));
   });
   it('a cancelled call hangs up, so that the question leaves the screen', async () => {
-    let gone = false;
-    const w = await wire((_t, _a, signal) => new Promise((ok) => { signal.addEventListener('abort', () => { gone = true; ok({ ok: false, text: '' }); }); }));
+    let [asked, gone] = [false, false];
+    const w = await wire((_t, _a, signal) => new Promise((ok) => { asked = true; signal.addEventListener('abort', () => { gone = true; ok({ ok: false, text: '' }); }); }));
     void w.rpc('tools/call', { name: 'save_file' }, 'slow');
-    await new Promise((r) => setTimeout(r, 300));
+    // a busy machine takes its time to start the server
+    await expect.poll(() => asked, { timeout: 10_000 }).toBe(true);
     expect(gone).toBe(false);
     w.raw('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"slow"}}');
     await expect.poll(() => gone).toBe(true);

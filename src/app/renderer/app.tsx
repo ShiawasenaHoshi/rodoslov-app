@@ -23,7 +23,7 @@ const COMMANDS: Command[] = [
   ...[...NAV, ...NAV2].map(([s, l]) => ({ id: `go:${s}`, label: `Раздел: ${l}` })), { id: 'addPerson', label: 'Добавить человека', keys: keys('⌘N') }, { id: 'addEvent', label: 'Добавить событие', keys: keys('⌘E') }, { id: 'addDocument', label: 'Добавить документ', keys: keys('⌘D') },
   { id: 'addPlace', label: 'Добавить место' }, { id: 'addSource', label: 'Добавить источник' }, { id: 'addClan', label: 'Добавить род' }, { id: 'addTask', label: 'Добавить задачу' },
   { id: 'save', label: 'Сохранить', keys: keys('⌘S') }, { id: 'saveAs', label: 'Сохранить как…', keys: keys('⇧⌘S') }, { id: 'history', label: 'История изменений' }, { id: 'kinship', label: 'Степень родства' }, { id: 'schema', label: 'Типы событий и поля' },
-  { id: 'exportGedcom', label: 'Экспорт GEDCOM' }, { id: 'importGedcom', label: 'Импорт GEDCOM' }, { id: 'addFrom', label: 'Добавить данные из файла' }, { id: 'archive', label: 'Создать архив' }, { id: 'print', label: 'Печать и PDF', keys: keys('⌘P') }, { id: 'settings', label: 'Настройки', keys: keys('⌘,') },
+  { id: 'exportGedcom', label: 'Экспорт GEDCOM' }, { id: 'importGedcom', label: 'Импорт GEDCOM' }, { id: 'addFrom', label: 'Добавить данные из файла' }, { id: 'archive', label: 'Создать архив' }, { id: 'treeFold', label: 'Свернуть всё древо до прямой линии' }, { id: 'treeUnfold', label: 'Развернуть всё древо' }, { id: 'print', label: 'Печать и PDF', keys: keys('⌘P') }, { id: 'settings', label: 'Настройки', keys: keys('⌘,') },
 ];
 
 /** One broken screen must not take unsaved work with it. */
@@ -73,6 +73,8 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
       case 'exportGedcom': return show({ kind: 'gedcomExport' });
       case 'archive': void attempt(() => bridge.archive()).then(async (f) => { if (f) { toast('Архив создан'); const s = await bridge.current(); if (s) setDoc(s); } }); return;
       case 'print': if (section === 'tree') window.dispatchEvent(new Event('rodoslov:print')); else go('reports'); return;
+      // the tree may have to appear first
+      case 'treeFold': case 'treeUnfold': if (section !== 'tree') go('tree'); setTimeout(() => window.dispatchEvent(new CustomEvent('rodoslov:fold', { detail: id === 'treeFold' })), section === 'tree' ? 0 : 60); return;
       case 'history': case 'schema': case 'palette': case 'kinship': return show({ kind: id });
       case 'find': window.dispatchEvent(new Event('rodoslov:find')); return;
       case 'back': return a.back();

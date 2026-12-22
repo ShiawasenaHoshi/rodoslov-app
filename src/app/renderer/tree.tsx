@@ -5,9 +5,9 @@ import { butterfly, descendantCircle, fanChart } from '../../model/charts.ts';
 import { T } from '../../model/fields.ts';
 import type { Model } from '../../model/model.ts';
 import { DEFAULT_NODE_SIZE, DEFAULT_TREE_OPTIONS, layoutTree, revealPerson } from '../../model/tree-layout.ts';
-import type { AdoptedMode, TreeBranch, TreeDirection, TreeKind, TreeLayout, TreeNode, TreeOptions } from '../../model/tree-layout.ts';
-import { branchLabel, pageTiles, renderChartSvg, renderTreeSvg, STYLE_PRESETS } from '../../model/tree-svg.ts';
-import type { NodeField, NodeFieldName, TreeStyle } from '../../model/tree-svg.ts';
+import type { AdoptedMode, TreeDirection, TreeKind, TreeLayout, TreeNode, TreeOptions } from '../../model/tree-layout.ts';
+import { asideColor, pageTiles, renderChartSvg, renderTreeSvg, STYLE_PRESETS, treeHandles } from '../../model/tree-svg.ts';
+import type { NodeField, NodeFieldName, TreeHandle, TreeStyle } from '../../model/tree-svg.ts';
 import { bridge, docUrl } from '../bridge-client.ts';
 import { fileName } from './os.ts';
 import { useOptions } from './cards.tsx';
@@ -82,17 +82,43 @@ function usePhotos(m: Model, people: ReadonlySet<number>, on: boolean, file: str
   return useMemo(() => new Map(wanted.flatMap((w) => { const u = cache.get(w.key); return u ? [[w.person, u] as const] : []; })), [wanted, tick]);
 }
 
+/** What was on the screen before the tree changed. */
+interface Before {
+  layout: TreeLayout;
+  /** The card whose handle was pressed; it stays under the pointer. */
+  pressed: TreeNode | null;
+  /** «Свернуть всё», «Развернуть всё». */
+  bulk: boolean;
+  /** Drawn cards by node key: those that leave the tree fold back into the pressed one. */
+  cards: ReadonlyMap<string, SVGGElement>;
+}
+interface Spot { x: number; y: number; k: number }
+const MOVE_MS = 380;
+const cardsOf = (area: HTMLElement): Map<string, SVGGElement> => new Map([...area.querySelectorAll<SVGGElement>('g[data-node]:not(.leaving)')].map((g) => [g.dataset.node!, g]));
+
 /**
- * Cards travel from their old places to the new ones, those that appear come out of the pressed card,
- * lines that changed fade in. `shift` is how far the anchor card moved inside the drawing.
+ * Cards travel from their old places to the new ones, those that appear come out of the pressed card
+ * and those that go return into it, lines that changed fade in. `shift` is how far the card that
+ * stays in place moved inside the drawing.
  */
-function glide(area: HTMLElement, from: TreeLayout, to: TreeLayout, shift: readonly [number, number], pressed: TreeNode | null): void {
+function glide(area: HTMLElement, { layout: from, pressed, cards }: Before, to: TreeLayout, shift: readonly [number, number]): void {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches || to.nodes.length > 1500) return;
-  const time = { duration: 380, easing: 'cubic-bezier(.3,.1,.2,1)', fill: 'backwards' } as const;
+  const time = { duration: MOVE_MS, easing: 'cubic-bezier(.3,.1,.2,1)', fill: 'backwards' } as const;
   const was = new Map(from.nodes.map((n) => [n.key, n]));
   const now = new Map(to.nodes.map((n) => [n.key, n]));
   const at = (x: number, y: number): string => `translate(${x}px, ${y}px)`;
-  for (const g of area.querySelectorAll<SVGGElement>('g[data-node]')) {
+  const svg = area.querySelector('.svg > svg');
+  const home = pressed && now.get(pressed.key);
+  const gone = from.nodes.filter((n) => !now.has(n.key));
+  if (svg && gone.length <= 400) for (const n of gone) {
+    const g = cards.get(n.key);
+    if (!g) continue;
+    const [x, y] = [n.x + shift[0], n.y + shift[1]];
+    g.classList.add('leaving');
+    svg.prepend(g);
+    g.animate([{ transform: at(x, y), opacity: 1 }, { transform: home ? at(home.x, home.y) : at(x, y), opacity: 0 }], { ...time, fill: 'both' }).onfinish = () => g.remove();
+  }
+  for (const g of area.querySelectorAll<SVGGElement>('g[data-node]:not(.leaving)')) {
     const n = now.get(g.dataset.node!)!;
     const o = was.get(n.key) ?? pressed;
     if (!o) { g.animate([{ opacity: 0 }, { opacity: 1 }], time); continue; }
@@ -102,8 +128,8 @@ function glide(area: HTMLElement, from: TreeLayout, to: TreeLayout, shift: reado
   }
   const same = new Set(from.links.map((l) => `${l.key}|${l.points.map(([x, y]) => `${Math.round(x + shift[0])},${Math.round(y + shift[1])}`).join()}`));
   const still = new Set(to.links.filter((l) => same.has(`${l.key}|${l.points.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join()}`)).map((l) => l.key));
-  for (const p of area.querySelectorAll<SVGPathElement>('path[data-link]')) if (!still.has(p.dataset.link!)) p.animate([{ opacity: 0 }, { opacity: 0, offset: 0.45 }, { opacity: 1 }], time);
-  for (const b of area.querySelectorAll('.branch')) b.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], time);
+  for (const p of area.querySelectorAll<SVGPathElement>('path[data-link]')) if (!still.has(p.dataset.link!)) p.animate([{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }], time);
+  for (const b of area.querySelectorAll('.branch, .marks')) b.animate([{ opacity: 0 }, { opacity: 0, offset: 0.7 }, { opacity: 1 }], time);
 }
 
 /** Draws the picture at double size, or as large as a canvas may be. */
@@ -123,8 +149,13 @@ async function svgToPng(svg: string, w: number, h: number): Promise<Uint8Array> 
   } finally { URL.revokeObjectURL(url); }
 }
 
+/** The last choice the tree has led to: coming back to the tree must not unfold it again. */
+let ledTo = '';
+/** Buttons lie on the picture: a click there is not a click on the card below. */
+const onButton = (e: { target: EventTarget }): boolean => (e.target as Element).closest('button, .menu, .zoomer') !== null;
+
 export function TreeSection() {
-  const { m, doc, root, setRoot, sel, selId, select, show, setting, setSetting, filtered, attempt, toast } = useDoc();
+  const { m, doc, root, setRoot, rootGuessed, picks, sel, selId, select, show, setting, setSetting, filtered, attempt, toast } = useDoc();
   const options = useOptions(m)(T.Person);
   const relatives = useRelativeMenu();
   const objectMenu = useObjectMenu();
@@ -142,6 +173,7 @@ export function TreeSection() {
   const [dialog, setDialog] = useState<'look' | 'print' | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
   const chartView = CHARTS.has(c.view);
+  const selected = sel?.table === T.Person ? selId : null;
   const hasPhoto = c.fields.includes('photo');
 
   const styled = (base: TreeStyle): TreeStyle => ({ ...base, fontSize: c.font, smallFontSize: Math.max(8, c.font - 2), marriageDates: c.marriageDates, mourningRibbon: c.ribbon, fields: FIELD_LABELS.filter(([f]) => c.fields.includes(f)).map(([f]) => ({ field: f, ...FIELD_STYLE[f] })) });
@@ -170,55 +202,90 @@ export function TreeSection() {
 
   // ── moving around ──
   const area = useRef<HTMLDivElement>(null);
-  const [v, setV] = useState({ x: 0, y: 0, k: 1 });
-  const anchor = useRef<{ person: number; x: number; y: number } | null>(null);
-  const before = useRef<{ layout: TreeLayout; pressed: TreeNode | null } | null>(null);
+  const drawing = useRef<HTMLDivElement>(null);
+  const [v, setV] = useState<Spot>({ x: 0, y: 0, k: 1 });
+  const before = useRef<Before | null>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null);
-  const fit = () => { const r = area.current?.getBoundingClientRect(); if (!r || !W) return; const k = Math.min(1.2, r.width / (W + PAD * 2), r.height / (H + PAD * 2)); setV({ k, x: (r.width - W * k) / 2, y: (r.height - H * k) / 2 }); };
-  const center = (person: number | null, k?: number) => {
+  const css = (p: Spot): string => `translate(${p.x}px, ${p.y}px) scale(${p.k})`;
+  /** Moves the picture smoothly; a wheel or a drag takes over at once. */
+  const fly = (from: Spot, to: Spot) => {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) drawing.current?.animate([{ transform: css(from) }, { transform: css(to) }], { duration: MOVE_MS, easing: 'cubic-bezier(.3,.1,.2,1)' });
+    setV(to);
+  };
+  const land = () => { for (const a of drawing.current?.getAnimations() ?? []) a.cancel(); };
+  // the bar with buttons lies on the picture
+  const BAR = 60;
+  const fitted = (): Spot | null => { const r = area.current?.getBoundingClientRect(); if (!r || !W) return null; const h = r.height - BAR; const k = Math.min(1.2, r.width / (W + PAD * 2), h / (H + PAD * 2)); return { k, x: (r.width - W * k) / 2, y: (h - H * k) / 2 }; };
+  const centred = (person: number | null, k: number): Spot | null => {
     const r = area.current?.getBoundingClientRect();
     const n = layout?.nodes.find((x) => x.person === person && !x.duplicateOf);
-    if (!r || !n) return false;
-    setV((o) => { const z = k ?? o.k; return { k: z, x: r.width / 2 - (n.x + n.w / 2) * z, y: r.height / 2 - (n.y + n.h / 2) * z }; });
-    return true;
+    return r && n ? { k, x: r.width / 2 - (n.x + n.w / 2) * k, y: r.height / 2 - (n.y + n.h / 2) * k } : null;
   };
-  const zoom = (f: number, px?: number, py?: number) => setV((o) => { const r = area.current!.getBoundingClientRect(); const [x, y] = [px ?? r.width / 2, py ?? r.height / 2]; const k = Math.max(0.03, Math.min(4, o.k * f)); return { k, x: x - ((x - o.x) / o.k) * k, y: y - ((y - o.y) / o.k) * k }; });
-  // a new root or view starts readable: whole tree if it fits, otherwise the root in the middle
+  /** Readable from the start: the whole tree if it fits, otherwise the main person with as many relatives around as there is room for. */
+  const start = (): Spot | null => {
+    const whole = fitted();
+    const at = whole && (chartView || whole.k > 0.6) ? null : centred(root, 0.8);
+    if (!at) return whole;
+    const r = area.current!.getBoundingClientRect();
+    const keep = (x: number, size: number, room: number): number => (size > room ? Math.min(PAD, Math.max(room - PAD - size, x)) : x);
+    return { ...at, x: keep(at.x, W * at.k, r.width), y: keep(at.y, H * at.k, r.height - BAR) };
+  };
+  const goHome = (to: Spot | null) => { if (to) fly(v, to); };
+  const fit = () => goHome(fitted());
+  const zoom = (f: number, px?: number, py?: number) => { land(); setV((o) => { const r = area.current!.getBoundingClientRect(); const [x, y] = [px ?? r.width / 2, py ?? r.height / 2]; const k = Math.max(0.03, Math.min(4, o.k * f)); return { k, x: x - ((x - o.x) / o.k) * k, y: y - ((y - o.y) / o.k) * k }; }); };
   useLayoutEffect(() => {
     // nothing of the former picture is worth keeping in place: its shift would throw the new one off the screen
-    anchor.current = null; before.current = null;
-    const r = area.current?.getBoundingClientRect(); if (!r || !W) return; if (chartView || Math.min(r.width / W, r.height / H) > 0.6 || !center(root, 0.9)) fit();
+    before.current = null;
+    const to = start();
+    if (to) { land(); setV(to); }
   }, [root, c.view, c.direction, W > 0]); // eslint-disable-line
   // folding a branch or adding a relative must not throw the picture away from under the pointer
   const goTo = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (goTo.current !== null && layout?.people.has(goTo.current)) { center(goTo.current); goTo.current = null; anchor.current = null; before.current = null; }
-    const a = anchor.current;
-    const n = a && layout?.nodes.find((x) => x.person === a.person && !x.duplicateOf);
-    if (a && n && (a.x !== n.x || a.y !== n.y)) setV((o) => ({ ...o, x: o.x + (a.x - n.x) * o.k, y: o.y + (a.y - n.y) * o.k }));
-    const who = selId !== null && sel?.table === T.Person ? selId : root;
-    const cur = layout?.nodes.find((x) => x.person === who && !x.duplicateOf);
-    anchor.current = cur ? { person: who!, x: cur.x, y: cur.y } : null;
     const old = before.current;
-    if (layout && old?.layout !== layout) {
-      if (old && a && n) glide(area.current!, old.layout, layout, [n.x - a.x, n.y - a.y], old.pressed);
-      before.current = { layout, pressed: null };
+    if (!layout || old?.layout === layout) return;
+    const r = area.current!.getBoundingClientRect();
+    const seen = (n: TreeNode, p: Spot): boolean => { const [x, y] = [p.x + (n.x + n.w / 2) * p.k, p.y + (n.y + n.h / 2) * p.k]; return x > 0 && x < r.width && y > 0 && y < r.height; };
+    let at = v;
+    if (old) {
+      const now = new Map(layout.nodes.map((n) => [n.key, n]));
+      const left = old.layout.nodes.filter((n) => now.has(n.key));
+      const inSight = left.filter((n) => seen(n, v));
+      const far = (n: TreeNode): number => Math.hypot(v.x + (n.x + n.w / 2) * v.k - r.width / 2, v.y + (n.y + n.h / 2) * v.k - r.height / 2);
+      const who = (list: TreeNode[], p: number | null) => (p === null ? undefined : list.find((n) => n.person === p && !n.duplicateOf));
+      // what stays where it is: the pressed card, then what the eye is likely to be on
+      const still = (old.pressed && left.find((n) => n.key === old.pressed!.key)) ?? who(inSight, selected) ?? who(inSight, root) ?? inSight.toSorted((a, b) => far(a) - far(b))[0] ?? who(left, selected) ?? who(left, root);
+      if (still) {
+        const n = now.get(still.key)!;
+        at = { ...v, x: v.x + (still.x - n.x) * v.k, y: v.y + (still.y - n.y) * v.k };
+        glide(area.current!, old, layout, [n.x - still.x, n.y - still.y]);
+      }
     }
-  }, [layout, selId]); // eslint-disable-line
+    let to: Spot | null = null;
+    if (goTo.current !== null && layout.people.has(goTo.current)) { to = centred(goTo.current, Math.max(v.k, 0.6)); goTo.current = null; }
+    // a folded tree may be out of sight or a speck in the middle of the window
+    else if (old?.bulk && (!layout.nodes.some((n) => seen(n, at)) || (W * at.k < r.width / 2 && H * at.k < r.height / 2))) to = start();
+    if (to) fly(at, to); else if (at !== v) setV(at);
+    before.current = { layout, pressed: null, bulk: false, cards: new Map() };
+  }, [layout]); // eslint-disable-line
   // somebody chosen elsewhere may sit in a folded branch: unfold the way to them
   useEffect(() => {
-    if (!treeOptions || !layout || sel?.table !== T.Person || selId === null || layout.people.has(selId)) return;
+    if (!treeOptions || !layout || sel?.table !== T.Person || selId === null || ledTo === `${selId}/${picks}`) return;
+    ledTo = `${selId}/${picks}`;
+    if (layout.people.has(selId)) return;
     const open = revealPerson(m, treeOptions, selId);
-    if (open) { goTo.current = selId; setFold(mode, open); }
-  }, [selId]); // eslint-disable-line
+    if (open) { goTo.current = selId; refold(mode, open, null, false); }
+  }, [selId, picks]); // eslint-disable-line
   useEffect(() => {
     const el = area.current;
     if (!el) return;
-    const wheel = (e: WheelEvent) => { e.preventDefault(); const r = el.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); else setV((o) => ({ ...o, x: o.x - e.deltaX, y: o.y - e.deltaY })); };
+    const wheel = (e: WheelEvent) => { e.preventDefault(); const r = el.getBoundingClientRect(); if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top); else { land(); setV((o) => ({ ...o, x: o.x - e.deltaX, y: o.y - e.deltaY })); } };
     el.addEventListener('wheel', wheel, { passive: false });
     const print = () => setDialog('print');
+    const all = (e: Event) => { if ((e as CustomEvent<boolean>).detail) { if (canFold) foldAll(); } else if (canUnfold) unfoldAll(); };
     window.addEventListener('rodoslov:print', print);
-    return () => { el.removeEventListener('wheel', wheel); window.removeEventListener('rodoslov:print', print); };
+    window.addEventListener('rodoslov:fold', all);
+    return () => { el.removeEventListener('wheel', wheel); window.removeEventListener('rodoslov:fold', all); window.removeEventListener('rodoslov:print', print); };
   });
   const personAt = (e: { clientX: number; clientY: number; target: EventTarget }): number | null => {
     if (chart) { const p = (e.target as Element).closest('[data-person]'); return p ? Number(p.getAttribute('data-person')) : null; }
@@ -226,8 +293,7 @@ export function TreeSection() {
     const [x, y] = [(e.clientX - r.left - v.x) / v.k, (e.clientY - r.top - v.y) / v.k];
     return layout?.nodes.find((n) => x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h)?.person ?? null;
   };
-  const selected = sel?.table === T.Person ? selId : null;
-  const down = (e: RPointerEvent<HTMLDivElement>) => { if ((e.target as Element).closest('button, .menu') || e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y, moved: false }; };
+  const down = (e: RPointerEvent<HTMLDivElement>) => { if (onButton(e) || e.button !== 0) return; land(); e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y, moved: false }; };
   const move = (e: RPointerEvent) => { const d = drag.current; if (!d) return; if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true; if (d.moved) setV((o) => ({ ...o, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y })); };
   const up = (e: RPointerEvent) => { const d = drag.current; drag.current = null; if (!d || d.moved) return; const t = document.elementFromPoint(e.clientX, e.clientY); const p = personAt({ clientX: e.clientX, clientY: e.clientY, target: t ?? e.target }); if (p !== null) select(T.Person, p); };
   const step = (e: React.KeyboardEvent) => {
@@ -241,26 +307,39 @@ export function TreeSection() {
       const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key] as [number, number];
       let best: TreeNode | null = null, cost = Infinity;
       for (const n of layout.nodes) { if (n.person === null || n === from) continue; const [ax, ay] = [n.x - from.x, n.y - from.y]; const along = ax * dx + ay * dy; const side = Math.abs(ax * dy) + Math.abs(ay * dx); if (along > 1 && along + side * 2 < cost) { cost = along + side * 2; best = n; } }
-      if (best) { select(T.Person, best.person!); center(best.person); }
+      if (best) { select(T.Person, best.person!); goHome(centred(best.person, v.k)); }
     }
   };
-  const toggle = (n: TreeNode, b: TreeBranch) => {
+  function refold(to: Fold['mode'], toggled: Iterable<string>, pressed: TreeNode | null, bulk: boolean) {
+    if (layout) before.current = { layout, pressed, bulk, cards: cardsOf(area.current!) };
+    setFold(to, toggled);
+  }
+  const foldAll = () => refold('direct', [], null, true);
+  const unfoldAll = () => refold(wide ? 'open' : mode, [], null, true);
+  const canFold = layout !== null && wide && (mode === 'open' || toggled.length > 0);
+  const canUnfold = layout !== null && (wide ? mode === 'direct' || toggled.length > 0 : toggled.length > 0);
+  const toggle = (h: TreeHandle) => {
     const s = new Set(collapsed);
-    if (s.has(b.branch)) s.delete(b.branch); else s.add(b.branch);
-    // the pressed card stays under the pointer
-    anchor.current = { person: n.person!, x: n.x, y: n.y };
-    before.current = { layout: layout!, pressed: n };
-    setFold(mode, s);
+    // a handle with two branches opens what is still closed, and closes when everything is open
+    for (const b of h.branches) if (h.open || b.collapsed) { if (s.has(b.branch)) s.delete(b.branch); else s.add(b.branch); }
+    refold(mode, s, h.node, false);
   };
-  const flat = c.direction === 'left' || c.direction === 'right';
-  const back = c.direction === 'up' || c.direction === 'left';
-  const handle = (n: TreeNode, b: TreeBranch | undefined, isUp: boolean) => {
-    // an opened branch keeps its handle, so that it can be put back where it was
-    if (!b || n.person === null || (b.collapsed ? b.hidden === 0 && !collapsed.has(b.branch) : n.person !== selected && !collapsed.has(b.branch))) return null;
-    const start = isUp !== back;
-    const [x, y] = flat ? [start ? n.x : n.x + n.w, n.y + n.h / 2] : [n.x + n.w / 2, start ? n.y : n.y + n.h];
-    return <button key={b.branch} className={`branch ${b.collapsed ? 'closed' : ''}`} style={{ left: x, top: y, ...(!flat ? { transform: `translate(-50%, ${start ? '-100%' : '0'})` } : {}) }} title={b.collapsed ? `Показать ветвь: ${b.hidden} чел.` : isUp ? 'Свернуть предков' : 'Свернуть ветвь'} onClick={() => toggle(n, b)}>{!b.collapsed ? '−' : flat ? `+${b.hidden}` : branchLabel(b)}</button>;
-  };
+  const handles = useMemo(() => {
+    if (!layout) return null;
+    const flat = layout.direction === 'left' || layout.direction === 'right';
+    const back = layout.direction === 'up' || layout.direction === 'left';
+    return treeHandles(m, layout).map((h) => {
+      const { node: n, up, open, side } = h;
+      const touched = h.branches.some((b) => collapsed.has(b.branch));
+      // an opened side branch keeps its handle, so that it can be put back where it was
+      if (open ? !side && !touched && (n.person === null || n.person !== selected) : h.hidden === 0 && !touched) return null;
+      const start = up !== back;
+      const [x, y] = flat ? [start ? n.x : n.x + n.w, n.y + n.h / 2 + h.row * 22] : [n.x + n.w / 2, start ? n.y - 2 - h.row * 21 : n.y + n.h + 2 + h.row * 21];
+      const color = asideColor(style, n.hue);
+      return <button key={h.key} className={`branch ${open ? '' : 'closed'}`} style={{ left: x, top: y, ...(color ? { '--branch': color } : {}), ...(!flat ? { transform: `translate(-50%, ${start ? '-100%' : '0'})` } : {}) } as React.CSSProperties} aria-expanded={open}
+        title={open ? (up ? 'Скрыть предков' : 'Свернуть ветку') : `Раскрыть ветку. В ней ${h.total} чел.: ${h.label.replace(/ · .*/, '').replace(/^[+↑] ?/, '')}`} onClick={() => toggle(h)}>{open ? (flat ? '−' : 'свернуть') : flat ? `+${h.total}` : h.label}</button>;
+    });
+  }, [m, layout, collapsed, selected, style, folds]); // eslint-disable-line
   const node = layout?.nodes.find((n) => n.person === selected && !n.duplicateOf);
   const name = `Древо ${root === null ? '' : m.fullName(root)}`.trim();
   const out = (fn: () => Promise<string | null>) => void attempt(fn).then((f) => { if (f) toast(`Сохранено: ${fileName(f)}`); });
@@ -274,16 +353,21 @@ export function TreeSection() {
       <FilterButton /><Btn icon="columns" title="Вид карточек, поколения, оформление" onClick={() => setDialog('look')}></Btn>
       <MenuButton icon="save" title="Напечатать древо, сохранить в PDF или картинкой" label="Печать и сохранение" items={[{ label: 'Печать и PDF…', icon: 'print', disabled: !svg, run: () => setDialog('print') }, { label: 'Картинка PNG…', disabled: !svg, run: () => out(async () => bridge.exportPng(name, await svgToPng(forFile(), W + PAD * 2, H + PAD * 2))) }, { label: 'Картинка SVG…', disabled: !svg, run: () => out(() => bridge.exportText(name, 'svg', forFile())) }]} />
     </Toolbar>
+    {rootGuessed && root !== null && <div className="tree-note"><span>Главный человек не выбран. Пока древо построено от записи «{m.fullName(root)}»: это её прямая линия.</span><Btn onClick={() => setRoot(root)}>Оставить</Btn><Btn onClick={() => document.querySelector<HTMLInputElement>('.wide-pick input')?.focus()}>Выбрать другого</Btn></div>}
     <div className="canvas" ref={area} tabIndex={0} role="application" aria-label="Древо" style={{ background: style.background ?? undefined }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onKeyDown={step}
-      onDoubleClick={(e) => { const p = personAt(e); if (p !== null) show({ kind: 'card', table: T.Person, guid: m.guidOf(T.Person, p)! }); }} onContextMenu={(e) => { const p = personAt(e); if (p !== null) { e.preventDefault(); select(T.Person, p); setCtx({ x: e.clientX, y: e.clientY, id: p }); } }}>
+      onDoubleClick={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) show({ kind: 'card', table: T.Person, guid: m.guidOf(T.Person, p)! }); }} onContextMenu={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) { e.preventDefault(); select(T.Person, p); setCtx({ x: e.clientX, y: e.clientY, id: p }); } }}>
       {root === null && <Empty title="Древо пока пустое"><Btn icon="plus" kind="primary" onClick={() => show({ kind: 'card', table: T.Person, guid: null })}>Первый человек</Btn></Empty>}
-      <div className="drawing" style={{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.k})` }}>
+      <div className="drawing" ref={drawing} style={{ transform: css(v) }}>
         <div className="svg" style={{ left: -PAD, top: -PAD }} dangerouslySetInnerHTML={{ __html: svg }} />
         {node && <div className="picked" style={{ left: node.x - 4, top: node.y - 4, width: node.w + 8, height: node.h + 8 }} />}
-        {layout?.nodes.map((n) => <span key={n.key}>{handle(n, n.up, true)}{handle(n, n.down, false)}</span>)}
+        {handles}
         {node && <div className="node-add" style={{ left: node.x + node.w + 6, top: node.y - 6 }}><MenuButton icon="plus" kind="primary" title="Добавить родственника" items={relatives(node.person!)} /></div>}
       </div>
-      <div className="zoomer"><Btn title="Мельче (−)" onClick={() => zoom(1 / 1.25)}>−</Btn><button title="Обычный размер" onClick={() => zoom(1 / v.k)}>{Math.round(v.k * 100)}%</button><Btn title="Крупнее (+)" onClick={() => zoom(1.25)}>+</Btn><Btn icon="fit" title="Всё древо (0)" onClick={fit} /><Btn icon="people" title="К главному человеку" onClick={() => { if (!center(root)) fit(); }} />{layout && wide && (mode === 'open' || collapsed.size > 0) && <Btn title="Оставить предков и потомков главного человека" onClick={() => setFold('direct', [])}>Свернуть всё</Btn>}{layout && (wide ? mode === 'direct' || collapsed.size > 0 : collapsed.size > 0) && <Btn onClick={() => setFold(wide ? 'open' : mode, [])}>Развернуть всё</Btn>}</div>
+      {root !== null && <div className="zoomer" role="toolbar" aria-label="Масштаб и ветки">
+        <Btn kind="ghost" title="Мельче (−)" onClick={() => zoom(1 / 1.25)}>−</Btn><button title="Обычный размер" onClick={() => zoom(1 / v.k)}>{Math.round(v.k * 100)}%</button><Btn kind="ghost" title="Крупнее (+)" onClick={() => zoom(1.25)}>+</Btn>
+        <i /><Btn kind="ghost" icon="fit" title="Всё древо в окне (0)" onClick={fit} /><Btn kind="ghost" icon="people" title="К главному человеку" onClick={() => goHome(centred(root, Math.max(v.k, 0.6)) ?? fitted())} />
+        {layout && <><i /><Btn kind="ghost" icon="fold" title="Свернуть всё: оставить предков и потомков главного человека" disabled={!canFold} onClick={foldAll}><span>Свернуть всё</span></Btn><Btn kind="ghost" icon="unfold" title="Развернуть всё: показать все ветки" disabled={!canUnfold} onClick={unfoldAll}><span>Развернуть всё</span></Btn></>}
+      </div>}
       {ctx && <div className="ctx" style={{ left: Math.min(ctx.x, innerWidth - 250), top: Math.min(ctx.y, innerHeight - 330) }}><MenuList items={objectMenu(T.Person, ctx.id)} close={() => setCtx(null)} /></div>}
     </div>
     {dialog === 'look' && <Look c={c} set={set} onClose={() => setDialog(null)} />}
@@ -302,7 +386,7 @@ function Look({ c, set, onClose }: { c: Conf; set: (p: Partial<Conf>) => void; o
       <Row label="Приёмные дети"><Segmented label="Приёмные дети" value={c.adopted} options={[['show', 'Показывать'], ['asBlood', 'Как родных'], ['hide', 'Скрыть']]} onChange={(adopted) => set({ adopted })} /></Row></>}
     <Row label="Оформление"><Select label="Оформление" value={c.preset} options={[['auto', 'Как у приложения'], ...Object.entries(STYLE_PRESETS).map(([k, s]) => [k, s.title] as const)]} onChange={(preset) => set({ preset })} /></Row>
     <Row label="В карточке"><div className="checks">{FIELD_LABELS.map(([f, l]) => <Check key={f} value={c.fields.includes(f)} onChange={(x) => set({ fields: x ? [...c.fields, f] : c.fields.filter((y) => y !== f) })}>{l}</Check>)}{!chart && <><Check value={c.ribbon} onChange={(ribbon) => set({ ribbon })}>Лента у умерших</Check><Check value={c.marriageDates} onChange={(marriageDates) => set({ marriageDates })}>Год свадьбы</Check></>}</div></Row>
-    {!chart && <p className="muted small">Другим цветом нарисованы боковые ветви, штрихом — усыновление, точками — сомнительное родство (достоверность 3 и ниже).</p>}
+    {!chart && <p className="muted small">У каждой боковой ветки свой цвет, штрихом — усыновление, точками — сомнительное родство (достоверность 3 и ниже).</p>}
     {!chart && <Row label="Ширина карточки"><input type="range" min={100} max={280} step={10} value={c.width} aria-label="Ширина карточки" onChange={(e) => set({ width: Number(e.target.value) })} /></Row>}
     <Row label="Размер шрифта"><input type="range" min={9} max={18} value={c.font} aria-label="Размер шрифта" onChange={(e) => set({ font: Number(e.target.value) })} /></Row>
   </Dialog>;

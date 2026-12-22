@@ -6,6 +6,7 @@ import type { Edit } from '../../model/edits.ts';
 import { T } from '../../model/fields.ts';
 import { applyFilter } from '../../model/filters.ts';
 import type { PersonFilter } from '../../model/filters.ts';
+import { mainPerson } from '../../model/main-person.ts';
 
 export { bridge } from "../bridge-client.ts";
 import { bridge } from "../bridge-client.ts";
@@ -43,6 +44,10 @@ export interface App {
   toast(text: string, error?: boolean): void; toasts: readonly { id: number; text: string; error: boolean }[];
   setting<X>(key: string, dflt: X): X; setSetting(key: string, value: unknown): void;
   root: number | null; setRoot(id: number): void;
+  /** Nobody chose the main person: the program took somebody fitting. */
+  rootGuessed: boolean;
+  /** Grows with every choice of an object, the same one again included. */
+  picks: number;
   busy: boolean;
   /** People left by the active filter, or null when there is none. */
   filtered: ReadonlySet<number> | null; filter: PersonFilter | null; setFilter(f: PersonFilter | null): void;
@@ -68,6 +73,7 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
   const [rootGuid, setRootGuid] = useState<string | null>(null);
   const [filter, setFilter] = useState<PersonFilter | null>(null);
   const [pending, setPending] = useState(0);
+  const [picks, setPicks] = useState(0);
   const m = useMemo(() => (doc ? new Model(doc.layer) : null), [doc]);
   const filtered = useMemo(() => (m && filter ? applyFilter(m, filter) : null), [m, filter]);
   const nav = hist.list[hist.at]!;
@@ -105,10 +111,18 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
   useEffect(() => { setRootGuid(initial ? ((settings.roots as Record<string, string> | undefined)?.[initial.file] ?? null) : null); }, []); // eslint-disable-line
 
   const selId = nav.sel && m ? (m.meta(nav.sel.guid)?.recId ?? null) : null;
-  const root = useMemo(() => {
-    if (!m || m.persons.size === 0) return null;
-    return (rootGuid ? m.meta(rootGuid)?.recId : undefined) ?? m.layer.persons.find((p) => p.meta.favorite)?.meta.recId ?? m.persons.keys().next().value ?? null;
-  }, [m, rootGuid]);
+  // the guess holds while the file is open
+  const guess = useRef<{ file: string; guid: string } | null>(null);
+  const { id: root, guessed: rootGuessed } = useMemo(() => {
+    const chosen = rootGuid && m ? m.meta(rootGuid)?.recId : undefined;
+    if (!m) return { id: null, guessed: false };
+    if (chosen !== undefined && m.persons.has(chosen)) return { id: chosen, guessed: false };
+    const old = guess.current?.file === file ? m.meta(guess.current.guid)?.recId : undefined;
+    const r = mainPerson(m, old ?? null);
+    const guid = r.id === null ? null : m.guidOf(T.Person, r.id);
+    guess.current = guid && file !== null ? { file, guid } : null;
+    return r;
+  }, [m, rootGuid, file]);
 
   // cards and other dialogs hold what they read before the change
   useEffect(() => bridge.onAssistant(({ state, text, show }) => {
@@ -118,12 +132,13 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
   }), [setDoc, toast, push]);
 
   const app: App = {
-    doc, m, section: nav.section, sel: nav.sel, selId, dialogs, toasts, toast, attempt, setDoc, setSetting, filtered, filter, setFilter, root,
+    doc, m, section: nav.section, sel: nav.sel, selId, dialogs, toasts, toast, attempt, setDoc, setSetting, filtered, filter, setFilter, root, rootGuessed, picks,
     busy: pending > 0,
     setting: <X,>(k: string, d: X) => (conf[k] === undefined ? d : (conf[k] as X)),
     go: (section) => push({ section, sel: SECTION_TABLE[section] !== undefined && nav.sel?.table === SECTION_TABLE[section] ? nav.sel : null }),
     select: (table, id, section) => {
       const guid = id === null ? null : m?.guidOf(table, id);
+      setPicks((x) => x + 1);
       const stay = SECTION_TABLE[nav.section] === table || ['reports', 'checks', 'duplicates', 'calendar', 'stats'].includes(nav.section);
       push({ section: section ?? (stay ? nav.section : HOME[table]!), sel: guid ? { table, guid } : null });
     },

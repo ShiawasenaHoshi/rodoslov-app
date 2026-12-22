@@ -2,6 +2,7 @@ import { F, T } from './fields.ts';
 import type { Model } from './model.ts';
 import type { Chart } from './charts.ts';
 import { plural } from './dates-util.ts';
+import { LABEL_ROW } from './tree-layout.ts';
 import type { TreeBranch, TreeLayout, TreeLink, TreeNode } from './tree-layout.ts';
 
 /** Drawing a tree or a chart as a standalone SVG, for export and printing; the screen reuses `nodeLines` and `nodeContent`. */
@@ -34,8 +35,8 @@ export interface TreeStyle {
   /** null leaves the background transparent. */
   background: string | null;
   lineColor: string;
-  /** Lines and card borders off the direct line; null paints them like the rest. */
-  asideColor: string | null;
+  /** Lines and card borders off the direct line, a colour per branch in turn; null paints them like the rest. */
+  asideColors: readonly string[] | null;
   lineWidth: number;
   marriageDates: boolean;
   /** Black corner ribbon for the dead. */
@@ -60,7 +61,7 @@ export const DEFAULT_STYLE: TreeStyle = {
   maleFill: '#eaf2fb', femaleFill: '#fceef1', unknownFill: '#f3f3f1',
   maleBorder: '#8fb0d3', femaleBorder: '#dda3b0', unknownBorder: '#b9b9b3',
   text: '#20242a', mutedText: '#636b75', radius: 6, borderWidth: 1, background: '#ffffff',
-  lineColor: '#8b939d', asideColor: '#2f8f83', lineWidth: 1.2, marriageDates: true, mourningRibbon: true,
+  lineColor: '#8b939d', asideColors: ['#7b52ab', '#18808a', '#b5446e', '#5059c9', '#93418f', '#66721f'], lineWidth: 1.2, marriageDates: true, mourningRibbon: true,
   highlightDirect: true, directBorderWidth: 2, highlightRoot: true, rootBorder: '#d98a1f',
 };
 const serif = 'Georgia, "Times New Roman", serif';
@@ -68,16 +69,16 @@ export const STYLE_PRESETS: Readonly<Record<string, { title: string; style: Tree
   light: { title: 'Светлый', style: DEFAULT_STYLE },
   parchment: {
     title: 'Пергамент',
-    style: { ...DEFAULT_STYLE, fontFamily: serif, background: '#f6edd9', maleFill: '#fbf5e6', femaleFill: '#f9ecdf', unknownFill: '#f7f0e0', maleBorder: '#8c7a55', femaleBorder: '#ad735b', unknownBorder: '#a4977a', text: '#3a2f1d', mutedText: '#7a6a4c', lineColor: '#8c7a55', asideColor: '#5f7f5a', rootBorder: '#8e2f1f', radius: 3 },
+    style: { ...DEFAULT_STYLE, fontFamily: serif, background: '#f6edd9', maleFill: '#fbf5e6', femaleFill: '#f9ecdf', unknownFill: '#f7f0e0', maleBorder: '#8c7a55', femaleBorder: '#ad735b', unknownBorder: '#a4977a', text: '#3a2f1d', mutedText: '#7a6a4c', lineColor: '#8c7a55', asideColors: ['#6b4a8c', '#2f6f70', '#a03f58', '#4a5596', '#7d4377', '#5c6a24'], rootBorder: '#8e2f1f', radius: 3 },
   },
   clans: { title: 'По родам', style: { ...DEFAULT_STYLE, colorBy: 'clan', radius: 10, borderWidth: 1.5 } },
   print: {
     title: 'Чёрно-белый для печати',
-    style: { ...DEFAULT_STYLE, colorBy: 'none', unknownFill: '#ffffff', unknownBorder: '#000000', text: '#000000', mutedText: '#333333', lineColor: '#000000', asideColor: null, lineWidth: 1, borderWidth: 0.8, directBorderWidth: 1.8, rootBorder: '#000000', radius: 0 },
+    style: { ...DEFAULT_STYLE, colorBy: 'none', unknownFill: '#ffffff', unknownBorder: '#000000', text: '#000000', mutedText: '#333333', lineColor: '#000000', asideColors: null, lineWidth: 1, borderWidth: 0.8, directBorderWidth: 1.8, rootBorder: '#000000', radius: 0 },
   },
   dark: {
     title: 'Тёмный',
-    style: { ...DEFAULT_STYLE, background: '#1c1f24', maleFill: '#25364a', femaleFill: '#47303a', unknownFill: '#30343a', maleBorder: '#5a83ad', femaleBorder: '#b0708a', unknownBorder: '#6b7178', text: '#eceff3', mutedText: '#aab2bc', lineColor: '#747d88', asideColor: '#4fb3a4', rootBorder: '#f0ab45' },
+    style: { ...DEFAULT_STYLE, background: '#1c1f24', maleFill: '#25364a', femaleFill: '#47303a', unknownFill: '#30343a', maleBorder: '#5a83ad', femaleBorder: '#b0708a', unknownBorder: '#6b7178', text: '#eceff3', mutedText: '#aab2bc', lineColor: '#747d88', asideColors: ['#b99be0', '#5fc0c4', '#ec8fb0', '#9aa5f5', '#dc93d6', '#b4c267'], rootBorder: '#f0ab45' },
   },
 };
 
@@ -231,26 +232,35 @@ export function nodeColors(m: Model, person: number | null, style: TreeStyle): {
  * Link shapes for drawing. Children of one family share the stem and the bar: drawn link by link they
  * would lie on each other and look bolder, so each family becomes one path.
  */
-export interface LinkPath { key: string; d: string; kind: TreeLink['kind']; aside: boolean; doubtful: boolean }
+export interface LinkPath { key: string; d: string; kind: TreeLink['kind']; aside: boolean; doubtful: boolean; /** Null where several branches share the line. */ hue: number | null }
 export function linkPaths(layout: TreeLayout): LinkPath[] {
-  const line = (points: [number, number][]): string => `M${points.map(([x, y]) => `${num(x)} ${num(y)}`).join('L')}`;
+  const line = (points: readonly [number, number][]): string => `M${points.map(([x, y]) => `${num(x)} ${num(y)}`).join('L')}`;
   const out: LinkPath[] = [];
-  const seen = new Map<string, { item: (typeof out)[number]; lines: Set<string>; bar: { lo: number; hi: number; at: [number, number] } | null }>();
-  const flat = layout.direction === 'left' || layout.direction === 'right';
-  const across = flat ? 1 : 0;
+  const families = new Map<string, TreeLink[]>();
+  const across = layout.direction === 'left' || layout.direction === 'right' ? 1 : 0;
   for (const l of layout.links) {
-    if (l.kind === 'couple') { out.push({ key: l.key, d: line(l.points), kind: l.kind, aside: l.aside, doubtful: false }); continue; }
+    if (l.kind === 'couple') { out.push({ key: l.key, d: line(l.points), kind: l.kind, aside: l.aside, doubtful: false, hue: l.hue ?? null }); continue; }
     const id = `${l.kind}:${l.aside}:${l.doubtful}:${l.points[0]!.join()}`;
-    let g = seen.get(id);
-    if (!g) { g = { item: { key: l.key, d: '', kind: l.kind, aside: l.aside, doubtful: l.doubtful }, lines: new Set(), bar: null }; seen.set(id, g); out.push(g.item); }
-    if (l.points.length !== 4) { g.lines.add(line(l.points)); continue; }
-    const [a, b] = [l.points[1]!, l.points[2]!];
-    g.bar ??= { lo: a[across], hi: a[across], at: a };
-    g.bar.lo = Math.min(g.bar.lo, b[across]);
-    g.bar.hi = Math.max(g.bar.hi, b[across]);
-    g.lines.add(line(l.points.slice(0, 2))).add(line(l.points.slice(2)));
+    const g = families.get(id);
+    if (g) g.push(l); else families.set(id, [l]);
   }
-  for (const { item, lines, bar } of seen.values()) item.d = [...lines].join('') + (bar ? line(flat ? [[bar.at[0], bar.lo], [bar.at[0], bar.hi]] : [[bar.lo, bar.at[1]], [bar.hi, bar.at[1]]]) : '');
+  for (const links of families.values()) {
+    const { key, kind, aside, doubtful } = links[0]!;
+    const same = links.every((l) => l.hue === links[0]!.hue);
+    const bent = links.filter((l) => l.points.length === 4);
+    const shared = new Set(bent.map((l) => line(l.points.slice(0, 2))));
+    if (bent.length > 0) {
+      const at = bent[0]!.points[1]!;
+      const ends = [at[across], ...bent.map((l) => l.points[2]![across])];
+      shared.add(line([Math.min(...ends), Math.max(...ends)].map((v): [number, number] => (across ? [at[0], v] : [v, at[1]]))));
+    }
+    const drop = (l: TreeLink): string => line(l.points.length === 4 ? l.points.slice(2) : l.points);
+    const base = { kind, aside, doubtful };
+    if (same) { out.push({ ...base, key, hue: links[0]!.hue ?? null, d: [...new Set([...links.map(drop), ...shared])].join('') }); continue; }
+    // brothers and sisters on one bar: the bar belongs to all of them, each has a drop of their own colour
+    if (shared.size > 0) out.push({ ...base, key, hue: null, d: [...shared].join('') });
+    for (const l of links) out.push({ ...base, key: l.key, hue: l.hue ?? null, d: drop(l) });
+  }
   // the direct line lies on top where brothers and sisters share its stem
   return out.sort((a, b) => Number(b.aside) - Number(a.aside));
 }
@@ -265,12 +275,15 @@ const open = (w: number, h: number, style: TreeStyle, pad = PAD): string[] => {
 };
 const textEl = (t: string, x: number, y: number, size: number, fill: string, extra = ''): string => `<text x="${num(x)}" y="${num(y)}" font-size="${num(size)}" fill="${esc(fill)}"${extra}>${esc(t)}</text>`;
 
+/** Null: the style paints side branches like the rest. */
+export const asideColor = (style: TreeStyle, hue: number | null | undefined): string | null => (style.asideColors && hue !== null && hue !== undefined ? style.asideColors[hue % style.asideColors.length]! : null);
+
 function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undefined, measure: Measure): string {
   const out = [`<g data-node="${esc(n.key)}" transform="translate(${num(n.x)} ${num(n.y)})">`];
   const { fill, border } = nodeColors(m, n.person, style);
   const isRoot = style.highlightRoot && n.role === 'root';
   const direct = style.highlightDirect && (n.role === 'direct' || n.role === 'root');
-  const stroke = isRoot ? style.rootBorder : n.aside ? (style.asideColor ?? border) : border;
+  const stroke = isRoot ? style.rootBorder : n.aside ? (asideColor(style, n.hue) ?? border) : border;
   const sw = isRoot ? style.directBorderWidth + 0.5 : direct ? style.directBorderWidth : style.borderWidth;
   const dash = n.placeholder || n.duplicateOf ? ' stroke-dasharray="4 3"' : '';
   const r = Math.min(style.radius, n.h / 2);
@@ -291,10 +304,69 @@ function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undef
   return out.join('');
 }
 
-/** What a closed branch promises: «+3 ребёнка», «+ родители»; «ещё 2 ребёнка» when one of them is drawn already. */
+/** What a closed branch promises: «+3 ребёнка», «↑ родители»; «ещё 2 ребёнка» when one of them is drawn already. */
 export function branchLabel(b: TreeBranch): string {
-  if (b.what === 'parents') return b.near > 1 ? '+ родители' : '+ родитель';
+  if (b.what === 'parents') return b.near > 1 ? '↑ родители' : '↑ родитель';
   return `${b.what === 'children' ? '+' : 'ещё '}${b.near} ${plural(b.near, 'ребёнок', 'ребёнка', 'детей')}`;
+}
+
+/** A button at the edge of a card that opens and closes branches. */
+export interface TreeHandle {
+  key: string;
+  node: TreeNode;
+  /** At the ancestors' edge of the card; otherwise at the descendants' one. */
+  up: boolean;
+  /** Second handle at the same edge: drawn further from the card. */
+  row: 0 | 1;
+  /** Usually one; brothers and sisters may come from the father and from the mother. */
+  branches: TreeBranch[];
+  open: boolean;
+  /** Off the direct line: such a branch can be folded back at any time. */
+  side: boolean;
+  hidden: number;
+  total: number;
+  label: string;
+}
+const siblingsText = (sexes: readonly (number | null | undefined)[]): string => {
+  const n = sexes.length;
+  if (n > 0 && sexes.every((s) => s === 1)) return plural(n, 'брат', 'брата', 'братьев');
+  if (n > 0 && sexes.every((s) => s === 2)) return plural(n, 'сестра', 'сестры', 'сестёр');
+  return plural(n, 'брат или сестра', 'брата и сестры', 'братьев и сестёр');
+};
+/**
+ * Handles of the whole picture. What an ancestor's other children are to the main person is easier to
+ * see from below, so they wait under the card of their brother or sister on the direct line.
+ */
+export function treeHandles(m: Model, layout: TreeLayout): TreeHandle[] {
+  const out: TreeHandle[] = [];
+  const main = new Map<number, TreeNode>();
+  for (const n of layout.nodes) if (n.person !== null && n.duplicateOf === null) main.set(n.person, n);
+  const count = (branches: TreeBranch[]) => {
+    const closed = branches.filter((b) => b.collapsed);
+    const union = (of: (b: TreeBranch) => Iterable<number>): number[] => [...new Set(closed.flatMap((b) => [...of(b)]))];
+    return { branches, open: closed.length === 0, side: branches.some((b) => b.side), hidden: union((b) => b.adds).length, total: union((b) => b.inside).length, kids: union((b) => b.kids) };
+  };
+  const push = (node: TreeNode, up: boolean, branches: TreeBranch[], name: (kids: number[]) => string): void => {
+    const { kids, ...c } = count(branches);
+    const near = kids.length || branches[0]!.near;
+    const row = out.some((h) => h.node === node && h.up === up) ? 1 : 0;
+    out.push({ key: `${node.key}:${branches[0]!.branch}`, node, up, row, ...c, label: `${name(kids)}${c.total > near ? ` · ${c.total} чел.` : ''}` });
+  };
+  const moved = new Set<TreeBranch>();
+  for (const [p, n] of main) {
+    if (n.generation > 0 || (n.role !== 'root' && n.role !== 'direct')) continue;
+    const parents = m.parents(p).map((q) => main.get(q)).filter((q): q is TreeNode => q?.down !== undefined && q.role === 'direct' && q.generation === n.generation - 1 && !moved.has(q.down));
+    if (parents.length === 0) continue;
+    for (const q of parents) moved.add(q.down!);
+    push(n, false, parents.map((q) => q.down!), (kids) => `+${kids.length} ${siblingsText(kids.map((k) => m.persons.get(k)?.sex))}`);
+  }
+  for (const n of layout.nodes) {
+    // an empty card has handles too: it stands on the way to those who pass the filter
+    const sex = n.person === null ? null : m.persons.get(n.person)?.sex;
+    if (n.up) push(n, true, [n.up], () => branchLabel(n.up!).replace('↑ ', sex === 1 ? '↑ его ' : sex === 2 ? '↑ её ' : '↑ '));
+    if (n.down && !moved.has(n.down)) push(n, false, [n.down], () => branchLabel(n.down!));
+  }
+  return out;
 }
 
 export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, photos?: ReadonlyMap<number, string>, measure: Measure = measureFor(style)): string {
@@ -303,7 +375,7 @@ export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, ph
   const small = style.smallFontSize;
   out.push(`<g fill="none" stroke="${esc(style.lineColor)}" stroke-width="${num(style.lineWidth)}">`);
   const marks: string[] = [];
-  for (const p of linkPaths(layout)) out.push(`<path data-link="${esc(p.key)}" d="${p.d}"${p.aside && style.asideColor ? ` stroke="${esc(style.asideColor)}"` : ''}${p.kind === 'adopted' ? ' stroke-dasharray="5 4"' : p.doubtful ? ' stroke-dasharray="1.5 4" stroke-linecap="round"' : ''}/>`);
+  for (const p of linkPaths(layout)) out.push(`<path data-link="${esc(p.key)}" d="${p.d}"${asideColor(style, p.hue) ? ` stroke="${asideColor(style, p.hue)}"` : ''}${p.kind === 'adopted' ? ' stroke-dasharray="5 4"' : p.doubtful ? ' stroke-dasharray="1.5 4" stroke-linecap="round"' : ''}/>`);
   for (const l of layout.links) {
     if (l.kind !== 'couple') continue;
     // the date belongs to the longest stretch: the middle one when the line goes round a neighbour
@@ -324,18 +396,25 @@ export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, ph
   }
   out.push('</g>');
   for (const n of layout.nodes) out.push(treeNode(m, n, style, n.person === null ? undefined : photos?.get(n.person), measure));
-  out.push(...marks);
+  out.push('<g class="marks">', ...marks, '</g>');
   const badge = (x: number, y: number, t: string): string => {
     const w = Math.max(16, measure(t, small) + 8);
     return `<rect x="${num(x - w / 2)}" y="${num(y - 8)}" width="${num(w)}" height="16" rx="8" fill="${esc(style.background ?? '#ffffff')}" stroke="${esc(style.lineColor)}"/>${textEl(t, x, y + small * 0.35, small, style.text, ' text-anchor="middle"')}`;
   };
   for (const a of layout.arrows) out.push(badge(a.x, a.y, String(a.number)), badge(a.toX, a.toY, String(a.number)));
-  for (const n of layout.nodes) for (const [b, up] of [[n.up, true], [n.down, false]] as const) {
-    if (!b?.collapsed || b.hidden === 0) continue;
-    const back = layout.direction === 'up' || layout.direction === 'left';
+  const back = layout.direction === 'up' || layout.direction === 'left';
+  // for paper and files: on the screen buttons take their place
+  out.push('<g class="handles">');
+  const rows = new Map<string, number>();
+  for (const { node: n, up, open, hidden, total, label } of treeHandles(m, layout)) {
+    if (open || hidden === 0) continue;
+    const row = rows.get(`${n.key}/${up}`) ?? 0;
+    rows.set(`${n.key}/${up}`, row + 1);
     const start = up !== back;
-    out.push(flat ? badge(start ? n.x : n.x + n.w, n.y + n.h / 2, `+${b.hidden}`) : badge(n.x + n.w / 2, start ? n.y - 8 : n.y + n.h + 8, branchLabel(b)));
+    const step = row * LABEL_ROW;
+    out.push(flat ? badge(start ? n.x : n.x + n.w, n.y + n.h / 2 + step, `+${total}`) : badge(n.x + n.w / 2, start ? n.y - 8 - step : n.y + n.h + 8 + step, label));
   }
+  out.push('</g>');
   out.push('</svg>');
   return out.join('\n');
 }

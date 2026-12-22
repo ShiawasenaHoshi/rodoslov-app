@@ -9,7 +9,8 @@ import { F, T } from '../../src/model/fields.ts';
 import { Model, buildModel } from '../../src/model/model.ts';
 import { DEFAULT_TREE_OPTIONS, downBranch, layoutConnection, layoutTree, revealPerson, upBranch } from '../../src/model/tree-layout.ts';
 import type { TreeDirection, TreeKind, TreeLayout, TreeOptions } from '../../src/model/tree-layout.ts';
-import { DEFAULT_STYLE, STYLE_PRESETS, approxMeasure, argbToHex, branchLabel, fitLines, linkPaths, nodeLines, pageTiles, renderTreeSvg } from '../../src/model/tree-svg.ts';
+import { DEFAULT_STYLE, STYLE_PRESETS, approxMeasure, argbToHex, branchLabel, fitLines, linkPaths, nodeLines, pageTiles, renderTreeSvg, treeHandles } from '../../src/model/tree-svg.ts';
+import { mainPerson } from '../../src/model/main-person.ts';
 import { sampleTree, makeTempDir, privateTree } from '../helpers/fixtures.ts';
 
 const EMPTY = join(import.meta.dirname, '../../assets/empty.atdb');
@@ -180,7 +181,7 @@ describe('layoutTree', () => {
     const guid = (n: string): string => f.m.persons.get(f.id[n]!)!.guid;
     const node = (l: TreeLayout, n: string) => l.nodes.find((k) => k.key === `p${f.id[n]}`)!;
     const open = layoutTree(f.m, opt(f.id.root!));
-    expect(node(open, 'dad').up).toEqual({ branch: upBranch(guid('dad')), hidden: 0, collapsed: false, what: 'parents', near: 2 });
+    expect(node(open, 'dad').up).toMatchObject({ branch: upBranch(guid('dad')), hidden: 0, total: 0, side: false, collapsed: false, what: 'parents', near: 2 });
     const l = sound(layoutTree(f.m, opt(f.id.root!, { collapsed: new Set([upBranch(guid('dad')), downBranch(guid('root')), downBranch(guid('k1'))]) })));
     expect(node(l, 'dad').up?.hidden).toBe(2);
     // k1's own branch is closed too, but it is inside: everybody there is counted
@@ -202,10 +203,102 @@ describe('layoutTree', () => {
       expect(drawn(f, l)).toBe('dad g1 gf gm k1 k1w k2 mgf mgm mum root wife');
       const label = (n: string, side: 'up' | 'down') => { const b = at(f, l, n)[side]; return b?.collapsed ? `${branchLabel(b)} (${b.hidden})` : null; };
       // the wives' parents open just like the husbands'
-      expect([label('wife', 'up'), label('k1w', 'up')]).toEqual(['+ родители (2)', '+ родители (2)']);
+      expect([label('wife', 'up'), label('k1w', 'up')]).toEqual(['↑ родители (2)', '↑ родители (2)']);
       expect([label('gf', 'down') ?? label('gm', 'down'), label('dad', 'down') ?? label('mum', 'down')]).toEqual(['ещё 2 ребёнка (3)', 'ещё 1 ребёнок (1)']);
       expect(label('root', 'down')).toBeNull();
       expect(l.nodes.every((n) => !n.aside)).toBe(true);
+    });
+
+    it('offers brothers and sisters under the person, not under the parents, and counts everybody in the branch', async () => {
+      const f = await family(KIN);
+      const l = layoutTree(f.m, wide(f));
+      const seen = treeHandles(f.m, l).filter((h) => !h.open && h.hidden > 0).map((h) => `${f.name(h.node.person)}: ${h.label}`).sort();
+      expect(seen).toEqual([
+        // uncle with his wife and two children, and the aunt
+        'dad: +2 брата и сестры · 5 чел.',
+        // the parents, their parents, a brother and a sister
+        'k1w: ↑ её родители', 'root: +1 сестра · 2 чел.', 'wife: ↑ её родители · 6 чел.',
+      ]);
+      const h = treeHandles(f.m, l).find((x) => x.node.person === f.id.dad && !x.up)!;
+      const opened = layoutTree(f.m, wide(f, { collapsed: new Set(h.branches.map((b) => b.branch)) }));
+      const again = treeHandles(f.m, opened).find((x) => x.key === h.key)!;
+      expect([again.open, again.side]).toEqual([true, true]);
+      expect(treeHandles(f.m, opened).find((x) => x.node.person === f.id.unc || x.node.person === f.id.uw)!.label).toBe('+2 ребёнка');
+    });
+
+    it('half-brothers of both parents open with one handle', async () => {
+      const f = await family('dad+mum: root; dad+w2: h1 h2; h3dad+mum: h3');
+      const l = layoutTree(f.m, wide(f));
+      const [h] = treeHandles(f.m, l).filter((x) => !x.open && x.hidden > 0);
+      expect([f.name(h!.node.person), h!.label, h!.branches.length]).toEqual(['root', '+3 брата', 2]);
+      expect(drawn(f, layoutTree(f.m, wide(f, { collapsed: new Set(h!.branches.map((b) => b.branch)) })))).toContain('h1 h2 h3');
+    });
+
+    it('nobody is counted twice, whatever families the handle joins', async () => {
+      const labels = async (text: string, x: Partial<TreeOptions> = {}, shut: string[] = []) => {
+        const f = await family(text);
+        const o = wide(f, { ...x, collapsed: new Set(shut.map((n) => downBranch(f.m.persons.get(f.id[n]!)!.guid))) });
+        return treeHandles(f.m, layoutTree(f.m, o)).filter((h) => !h.open && h.hidden > 0).map((h) => `${f.name(h.node.person)}: ${h.label}`).sort();
+      };
+      // full and half brothers come from both parents
+      expect(await labels('dad+mum: root sis_f; h3dad+mum: h3')).toEqual(['root: +2 брата и сестры']);
+      expect(await labels('dad+mum: root s1 s2; x+mum: h; s1+w: n1 n2 n3')).toEqual(['root: +3 брата · 7 чел.']);
+      // the wife's handle leads to her other child only
+      expect(await labels('root+w: k1 k2 k3; x+w: h', {}, ['root'])).toEqual(['root: +3 ребёнка', 'w: +1 ребёнок']);
+      // born to the mother, adopted by her husband
+      expect(await labels('dad+mum: root; x+mum: bro; dad+mum= bro')).toEqual(['root: +1 брат']);
+      expect(await labels('dad+mum: root b1; dad+mum= ad', { adopted: 'hide' })).toEqual(['root: +1 брат']);
+    });
+
+    it('a filter leaves handles on the way to those who pass it', async () => {
+      const f = await family('dad+mum: root b1 b2_f; b1+bw: n1 n2');
+      const persons = (...n: string[]) => new Set(n.map((x) => f.id[x]!));
+      const closed = (o: TreeOptions) => treeHandles(f.m, layoutTree(f.m, o)).filter((h) => !h.open && h.hidden > 0);
+      for (const filterMode of ['stop', 'placeholder'] as const) expect(closed(wide(f, { persons: persons('root', 'dad', 'mum', 'b1', 'n1'), filterMode })).map((h) => h.label), filterMode).toEqual(['+1 брат · 2 чел.']);
+      // the brother himself does not pass: his empty card keeps a handle to his son
+      const o = wide(f, { persons: persons('root', 'dad', 'mum', 'n1'), filterMode: 'placeholder' });
+      const open = revealPerson(f.m, o, f.id.n1!)!;
+      expect(layoutTree(f.m, { ...o, collapsed: open }).people.has(f.id.n1!)).toBe(true);
+      const brother = [...open].find((b) => b === downBranch(f.m.persons.get(f.id.b1!)!.guid))!;
+      const half = new Set([...open].filter((b) => b !== brother));
+      const h = treeHandles(f.m, layoutTree(f.m, { ...o, collapsed: half })).find((x) => x.branches[0]!.branch === brother)!;
+      expect([h.node.placeholder, h.label]).toEqual([true, '+1 ребёнок']);
+      // whom the filter hides nobody can reveal
+      expect(revealPerson(f.m, o, f.id.n2!)).toBeNull();
+      expect(revealPerson(f.m, { ...o, filterMode: 'stop' }, f.id.n1!)).toBeNull();
+    });
+
+    it('labels fit into the file and say the same as the screen', async () => {
+      const f = await family('dad+mum: root b1 b2; b1+bw: n1 n2; root+w: k1 k2; k1+kw: g1');
+      const collapsed = new Set([downBranch(f.m.persons.get(f.id.root!)!.guid)]);
+      for (const direction of DIRECTIONS) {
+        const l = sound(layoutTree(f.m, wide(f, { direction, collapsed })));
+        const svg = renderTreeSvg(f.m, l, DEFAULT_STYLE);
+        const [, top, height] = svg.match(/viewBox="\S+ (\S+) \S+ (\S+)"/)!.map(Number);
+        const badges = svg.slice(svg.indexOf('<g class="handles">'));
+        const ys = [...badges.matchAll(/<rect x="\S+" y="(\S+)"/g)].map((x) => Number(x[1]));
+        expect(ys.length, direction).toBe(2);
+        for (const y of ys) { expect(y, direction).toBeGreaterThanOrEqual(top!); expect(y + 16, direction).toBeLessThanOrEqual(top! + height!); }
+        const texts = treeHandles(f.m, l).filter((h) => !h.open && h.hidden > 0).map((h) => (direction === 'left' || direction === 'right' ? `+${h.total}` : h.label));
+        for (const t of texts) expect(badges).toContain(`>${t}<`);
+      }
+    });
+
+    it('every side branch has its own colour, the same whatever else is open', async () => {
+      const f = await family(KIN);
+      const all = layoutTree(f.m, wide(f, { fold: 'open' }));
+      const hue = (l: TreeLayout, n: string) => at(f, l, n).hue;
+      expect(['gf', 'dad', 'root', 'wife', 'k1w'].map((n) => hue(all, n))).toEqual(Array(5).fill(undefined));
+      expect(hue(all, 'unc')).toBeTypeOf('number');
+      expect(['uw', 'cous1', 'cous2'].map((n) => hue(all, n))).toEqual(Array(3).fill(hue(all, 'unc')));
+      // both parents of the wife are one branch, and so is everybody above and beside them
+      expect(['wmum', 'wgf', 'wunc', 'wsis_f'].map((n) => hue(all, n))).toEqual(Array(4).fill(hue(all, 'wdad')));
+      expect(new Set(['unc', 'aunt_f', 'sis_f', 'wdad'].map((n) => hue(all, n))).size).toBe(4);
+      const some = layoutTree(f.m, wide(f, { collapsed: revealPerson(f.m, wide(f), f.id.neph!)! }));
+      expect(hue(some, 'neph')).toBe(hue(all, 'neph'));
+      const svg = renderTreeSvg(f.m, all, DEFAULT_STYLE);
+      for (const c of DEFAULT_STYLE.asideColors!.slice(0, 4)) expect(svg).toContain(`stroke="${c}"`);
+      expect(renderTreeSvg(f.m, all, STYLE_PRESETS.print!.style)).not.toContain(DEFAULT_STYLE.asideColors![0]);
     });
 
     it('a pressed handle opens one step, and pressing it again restores the picture', async () => {
@@ -355,6 +448,35 @@ describe('layoutTree on whole files', { timeout: 120_000 }, () => {
     }
     expect(bad).toBe(0);
     expect(worst).toBeLessThan(500);
+  });
+});
+
+describe('the main person of a file where nobody is chosen', () => {
+  it('is the starred one, else the first record that knows its ancestors, else whoever knows most of them', async () => {
+    // files often begin with the oldest ancestor: his «direct line» would be the whole clan
+    const f = await family('gg+ggw: g x; g+gw: d y; d+m: me sis_f; mf+mm: m; x+xw: x1');
+    expect(f.name(mainPerson(f.m).id)).toBe('me');
+    expect(mainPerson(f.m).guessed).toBe(true);
+    // the author's own record first: the grandchildren know more, and still it is the author's tree
+    const own = await family('d+m: me; me+w: kid; gf+gm: d; mf+mm: m; wd+wm: w');
+    const people = own.m.layer.persons;
+    const swap = new Model({ ...own.m.layer, persons: [people.find((p) => p.meta.recId === own.id.me)!, ...people.filter((p) => p.meta.recId !== own.id.me)] });
+    expect(own.name(mainPerson(swap).id)).toBe('me');
+    f.m.layer.persons.find((p) => p.meta.recId === f.id.x1)!.meta.favorite = true;
+    expect(mainPerson(f.m)).toEqual({ id: f.id.x1, guessed: false });
+  });
+  it('stays with the first guess while the file is being filled in', async () => {
+    const f = await family('me+w: son');
+    expect(f.name(mainPerson(f.m).id)).toBe('son');
+    expect(mainPerson(f.m, f.id.me!)).toEqual({ id: f.id.me, guessed: true });
+    expect(f.name(mainPerson(f.m, 999999).id)).toBe('son');
+    f.m.layer.persons.find((p) => p.meta.recId === f.id.w)!.meta.favorite = true;
+    expect(mainPerson(f.m, f.id.me!)).toEqual({ id: f.id.w, guessed: false });
+  });
+  it('survives an empty file, loose people and loops', async () => {
+    const f = await family('a+b: c; c+d: a');
+    expect(f.m.persons.has(mainPerson(f.m).id!)).toBe(true);
+    expect(mainPerson(new Model({ ...f.m.layer, persons: [], participations: [] }))).toEqual({ id: null, guessed: false });
   });
 });
 

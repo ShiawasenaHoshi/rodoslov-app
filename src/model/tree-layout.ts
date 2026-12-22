@@ -51,10 +51,19 @@ export interface TreeBranch {
   branch: string;
   /** People who are not drawn because the branch is closed. */
   hidden: number;
+  /** Everybody in the closed branch, however deep; marriages end the count, they lead to branches of their own. */
+  total: number;
+  /** Closed when the tree is folded to the direct line. */
+  side: boolean;
   collapsed: boolean;
   /** Who is right behind the handle, and how many of them; 'moreChildren' when one child is drawn already. */
   what: 'parents' | 'children' | 'moreChildren';
   near: number;
+  /** The children `near` counts; empty for parents. */
+  kids: readonly number[];
+  /** People behind `hidden` and `total`: two branches of one handle may lead to the same ones. */
+  adds: ReadonlySet<number>;
+  inside: ReadonlySet<number>;
 }
 export interface TreeNode {
   key: string;
@@ -71,6 +80,8 @@ export interface TreeNode {
   down?: TreeBranch;
   /** Off the root's direct line: neither this person nor a spouse is an ancestor or a descendant. */
   aside: boolean;
+  /** Number of the side branch, for its colour: the same person has the same one whatever is open. Set when `aside`. */
+  hue?: number;
   /** The root's father's or mother's half of the tree. */
   side?: 'father' | 'mother';
 }
@@ -84,6 +95,7 @@ export interface TreeLink {
   /** Divorced. */
   ended: boolean;
   aside: boolean;
+  hue?: number;
   /** The parentage is a guess: the birth or a parent's part in it has trust 3 or less. */
   doubtful: boolean;
 }
@@ -101,6 +113,8 @@ export interface TreeLayout {
   people: Set<number>;
 }
 
+/** Height of a row of branch labels at the edge of a card. */
+export const LABEL_ROW = 18;
 export const DEFAULT_NODE_SIZE: NodeSize = { w: 150, h: 72, gapX: 20, gapY: 56, coupleGap: 30 };
 export const DEFAULT_TREE_OPTIONS: Omit<TreeOptions, 'root'> = {
   kind: 'direct', up: null, down: null, direction: 'down', spouses: true, adopted: 'show',
@@ -122,7 +136,10 @@ interface N {
   /** Centre along the breadth axis. */
   x: number;
 }
-type Branch = Omit<TreeBranch, 'hidden'>;
+type Branch = Omit<TreeBranch, 'hidden' | 'total' | 'side' | 'adds' | 'inside'> & {
+  /** Keys of the families this branch opens; the other families of the person hang on somebody else. */
+  pairs: string[];
+};
 interface Kid { node: N; adopted: boolean; pair: Pair }
 interface Fam {
   /** The person the family was opened from, and the drawn partner. */
@@ -239,6 +256,52 @@ class Walker {
     return out;
   }
 
+  isSide(p: number, up: boolean): boolean { return !(up ? this.sets.ancestors : this.sets.descendants).has(p); }
+
+  /** People behind a closed branch at any depth, without those in `drawn`. */
+  behind(person: number, up: boolean, gen: number, own: readonly string[], drawn: ReadonlySet<number>, allowed: ReadonlySet<number> | null): Set<number> {
+    const { m, o, sets } = this;
+    const seen = new Set<number>();
+    const [min, max] = [o.up === null ? -Infinity : -o.up, o.down === null ? Infinity : o.down];
+    const add = (p: number | null): p is number => {
+      if (p === null || seen.has(p) || drawn.has(p) || !m.persons.has(p) || (allowed !== null && !allowed.has(p))) return false;
+      seen.add(p);
+      return true;
+    };
+    const start = { p: person, up, gen };
+    const todo = [start];
+    for (const at of todo) {
+      const { p, up, gen } = at;
+      if (up) {
+        if (!sets.up(p) || gen - 1 < min) continue;
+        for (const { pair } of this.upLinks(p)) for (const q of [pair.husband, pair.wife]) if (add(q)) todo.push({ p: q, up: true, gen: gen - 1 }, { p: q, up: false, gen: gen - 1 });
+      } else if (sets.down(p)) {
+        for (const pair of m.pairsOf(p)) {
+          if (at === start && !own.includes(pair.key)) continue;
+          if (this.spouses && !this.partnerHidden(pair)) add(pair.husband === p ? pair.wife : pair.husband);
+          if (gen + 1 <= max) for (const c of this.kidsOf(pair)) if (add(c.person)) todo.push({ p: c.person, up: false, gen: gen + 1 });
+        }
+      }
+    }
+    return seen;
+  }
+
+  /** A number for every side branch: each brother or sister of the direct line, each family a spouse comes from. */
+  hues(): Map<number, number> {
+    const out = new Map<number, number>();
+    const above = new Map<number, number>();
+    let next = 0;
+    const { nodes, via } = this.walk(new Set(), null);
+    for (const n of nodes) {
+      if (n.dup || n.unit.nodes.some((x) => this.sets.direct.has(x.person))) continue;
+      const from = via.get(n.person)!;
+      let hue = out.get(from) ?? (n.unit.entry ? undefined : above.get(from));
+      if (hue === undefined) { hue = next++; if (!n.unit.entry) above.set(from, hue); }
+      out.set(n.person, hue);
+    }
+    return out;
+  }
+
   /** The partner disappears, the children stay with the other parent. */
   private partnerHidden(pair: Pair): boolean {
     const { o } = this;
@@ -294,7 +357,7 @@ class Walker {
         // a family that shows all its children already holds this one there
         const full = people.some((p) => sets.down(p));
         if (full && opened.has(pair.key)) continue;
-        const info: Branch = { branch: upBranch(guid(n.person)), collapsed: collapsed.has(upBranch(guid(n.person))), what: 'parents', near: people.length };
+        const info: Branch = { branch: upBranch(guid(n.person)), collapsed: collapsed.has(upBranch(guid(n.person))), what: 'parents', near: people.length, kids: [], pairs: [pair.key] };
         n.upInfo = info;
         if (info.collapsed) continue;
         opened.add(pair.key);
@@ -307,7 +370,7 @@ class Walker {
         n.under.add(pair.key);
         const self: Kid = { node: n, adopted: child.adopted, pair };
         const all = full ? this.kidsOf(pair).filter((c) => c.person === n.person || ok(c.person)) : [];
-        if (all.length > 1) owner.downInfo = { branch: downBranch(guid(owner.person)), collapsed: collapsed.has(downBranch(guid(owner.person))), what: 'moreChildren', near: all.length - 1 };
+        if (all.length > 1) owner.downInfo = { branch: downBranch(guid(owner.person)), collapsed: collapsed.has(downBranch(guid(owner.person))), what: 'moreChildren', near: all.length - 1, kids: all.map((c) => c.person).filter((p) => p !== n.person), pairs: [pair.key] };
         if (all.length > 1 && !owner.downInfo!.collapsed) for (const c of all) fam.kids.push(c.person === n.person ? self : newKid(c, pair, owner, n.side));
         if (!fam.kids.includes(self)) fam.kids.push(self);
       }
@@ -341,7 +404,11 @@ class Walker {
           const left = alone ? partners > 1 || m.persons.get(n.person)?.sex === 2 : unit.nodes[0] === n;
           if (left) unit.nodes.unshift(p); else unit.nodes.push(p);
         }
-        if (kids.length > 0) n.downInfo = { branch: key, collapsed: collapsed.has(key), what: 'children', near: (n.downInfo?.near ?? 0) + kids.length };
+        if (kids.length > 0) {
+          // a child may be born in one family and adopted in another
+          const all = [...new Set([...(n.downInfo?.kids ?? []), ...kids.map((c) => c.person)])];
+          n.downInfo = { branch: key, collapsed: collapsed.has(key), what: 'children', near: all.length, kids: all, pairs: [...(n.downInfo?.pairs ?? []), pair.key] };
+        }
         if (!collapsed.has(key)) for (const c of kids) fam.kids.push(newKid(c, pair, n, n.side));
       }
     };
@@ -763,7 +830,7 @@ function assignLanes(bars: Bar[], pad: number): number {
   return most;
 }
 
-function draw(scene: Scene, walker: Walker, o: TreeOptions, placeholders: ReadonlySet<number>): Omit<TreeLayout, 'hiddenByFilter'> {
+function draw(scene: Scene, walker: Walker, o: TreeOptions, placeholders: ReadonlySet<number>, hues: ReadonlyMap<number, number> = new Map()): Omit<TreeLayout, 'hiddenByFilter'> {
   const { size } = o;
   const flat = o.direction === 'left' || o.direction === 'right';
   const depth = flat ? size.w : size.h;
@@ -850,8 +917,9 @@ function draw(scene: Scene, walker: Walker, o: TreeOptions, placeholders: Readon
     return flat ? [dd, b] : [b, dd];
   };
   const people = new Set<number>();
-  const info = (b: Branch): TreeBranch => ({ ...b, hidden: 0 });
+  const info = ({ branch, collapsed, what, near, kids }: Branch, p: number, up: boolean): TreeBranch => ({ branch, collapsed, what, near, kids, hidden: 0, total: 0, adds: new Set(), inside: new Set(), side: walker.isSide(p, up) });
   const asideUnit = new Map(scene.units.map((u) => [u, !u.nodes.some((n) => ['root', 'direct'].includes(walker.role(n.person)))]));
+  const hueOf = (u: Unit): { hue?: number } => (asideUnit.get(u) ? { hue: hues.get((u.entry ?? u.nodes[0]!).person) ?? 0 } : {});
   const nodes = scene.nodes.map((n): TreeNode => {
     const [cx, cy] = turn(n.x, mid.get(n.gen)!);
     const [w, h] = flat ? [n.d, n.b] : [n.b, n.d];
@@ -859,13 +927,13 @@ function draw(scene: Scene, walker: Walker, o: TreeOptions, placeholders: Readon
     if (!placeholder) people.add(n.person);
     return {
       key: n.key, person: placeholder ? null : n.person, x: cx - w / 2, y: cy - h / 2, w, h, generation: n.gen,
-      role: walker.role(n.person), placeholder, duplicateOf: n.dup?.key ?? null, aside: asideUnit.get(n.unit)!,
-      ...(n.upInfo ? { up: info(n.upInfo) } : {}), ...(n.downInfo ? { down: info(n.downInfo) } : {}), ...(n.side ? { side: n.side } : {}),
+      role: walker.role(n.person), placeholder, duplicateOf: n.dup?.key ?? null, aside: asideUnit.get(n.unit)!, ...hueOf(n.unit),
+      ...(n.upInfo ? { up: info(n.upInfo, n.person, true) } : {}), ...(n.downInfo ? { down: info(n.downInfo, n.person, false) } : {}), ...(n.side ? { side: n.side } : {}),
     };
   });
   const outLinks = links.map((l): TreeLink => ({
     key: l.key, kind: l.kind, points: l.points.map(([b, d]) => turn(b, d)), pair: l.pair.key, marriageEvent: l.pair.marriage, ended: l.pair.status >= PairStatus.Divorce,
-    aside: l.units.some((u) => asideUnit.get(u)), doubtful: l.child !== null && walker.doubtful(l.child),
+    aside: l.units.some((u) => asideUnit.get(u)), ...hueOf(l.units.findLast((u) => asideUnit.get(u)) ?? l.units[0]!), doubtful: l.child !== null && walker.doubtful(l.child),
   }));
   for (const a of arrows) { [a.x, a.y] = turn(a.x, a.y); [a.toX, a.toY] = turn(a.toX, a.toY); }
 
@@ -907,29 +975,52 @@ export function layoutTree(m: Model, opts: TreeOptions): TreeLayout {
     const all = walker.walk(collapsed, null);
     everybody = all.primary.size;
     if (opts.filterMode === 'placeholder') {
+      // the way to those in closed branches is kept too: otherwise nothing would say that they are there
       const keep = new Set<number>();
-      for (const p of all.primary.keys()) if (filter.has(p)) for (let c: number | undefined = p; c !== undefined && !keep.has(c); c = all.via.get(c)) keep.add(c);
+      for (const { primary, via } of [all, walker.walk(new Set(), null)]) {
+        const way = new Set<number>();
+        for (const p of primary.keys()) if (filter.has(p)) for (let c: number | undefined = p; c !== undefined && !way.has(c); c = via.get(c)) way.add(c);
+        for (const p of way) keep.add(p);
+      }
       for (const p of keep) if (!filter.has(p) && p !== opts.root) placeholders.add(p);
       allowed = keep;
     } else allowed = filter;
   }
   const scene = place(walker, collapsed, allowed, opts);
-  const out = draw(scene, walker, opts, placeholders);
+  const aside = scene.units.some((u) => !u.nodes.some((n) => ['root', 'direct'].includes(walker.role(n.person))));
+  const out = draw(scene, walker, opts, placeholders, aside ? walker.hues() : undefined);
   // A closed branch counts whoever appears when it alone is opened. What the user closed inside it
   // counts too; what was never opened does not: through marriages that would be half the village.
   const closed = opts.fold === 'direct' ? collapsed : new Set(out.nodes.flatMap((n) => [n.up, n.down]).filter((b) => b?.collapsed).map((b) => b!.branch));
-  for (const n of out.nodes) for (const b of [n.up, n.down]) if (b?.collapsed) {
+  const drawn = new Set(scene.primary.keys());
+  // nodes of the drawing go in the order of the scene
+  for (const [i, n] of out.nodes.entries()) for (const b of [n.up, n.down]) if (b?.collapsed) {
+    const from = scene.nodes[i]!;
     const rest = new Set(closed);
     rest.delete(b.branch);
     const seen = walker.walk(rest, allowed).primary;
-    for (const p of seen.keys()) if (!scene.primary.has(p) && !placeholders.has(p)) b.hidden++;
+    b.adds = new Set([...seen.keys()].filter((p) => !drawn.has(p) && !placeholders.has(p)));
+    const deep = walker.behind(from.person, b === n.up, n.generation, (b === n.up ? from.upInfo : from.downInfo)!.pairs, drawn, allowed);
+    b.inside = new Set([...b.adds, ...[...deep].filter((p) => !placeholders.has(p))]);
+    b.hidden = b.adds.size;
+    b.total = b.inside.size;
+  }
+  // the root in the last row may carry two labels, one under the other: the second needs room in files
+  const me = out.nodes.find((n) => n.role === 'root' && !n.duplicateOf);
+  const two = me?.down?.collapsed && me.down.hidden > 0 && out.nodes.some((n) => n.generation === -1 && n.role === 'direct' && n.down?.collapsed && n.down.hidden > 0);
+  if (two && opts.direction === 'down' && me.y + me.h > out.height - LABEL_ROW) out.height += LABEL_ROW;
+  if (two && opts.direction === 'up' && me.y < LABEL_ROW) {
+    out.height += LABEL_ROW;
+    for (const n of out.nodes) n.y += LABEL_ROW;
+    for (const l of out.links) l.points = l.points.map(([x, y]) => [x, y + LABEL_ROW]);
+    for (const a of out.arrows) { a.y += LABEL_ROW; a.toY += LABEL_ROW; }
   }
   return { ...out, hiddenByFilter: opts.persons ? everybody - out.people.size : 0 };
 }
 
 /**
  * The `collapsed` set with which `person` is drawn: branches on the way from the root are opened,
- * the others stay. Null when no branch leads there.
+ * the others stay. Null when no branch leads there or the filter hides them anyway.
  */
 export function revealPerson(m: Model, opts: TreeOptions, person: number): Set<string> | null {
   if (!m.persons.has(opts.root)) return null;
@@ -951,6 +1042,7 @@ export function revealPerson(m: Model, opts: TreeOptions, person: number): Set<s
   }
   // with fewer branches open the same family may hang on the other parent
   if (!drawn()) for (const [, c] of way) for (const p of parentsOf(c)) if (p !== null) open(downBranch(guid(p)));
+  if (opts.persons && !layoutTree(m, { ...opts, collapsed: toggled }).people.has(person)) return null;
   return toggled;
 }
 

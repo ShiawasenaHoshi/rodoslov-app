@@ -93,14 +93,14 @@ test('side branches unfold under the pointer and fold back; search unfolds the w
   const all = w.getByRole('button', { name: 'Развернуть всё' });
   const fold = w.getByRole('button', { name: 'Свернуть всё' });
   const start = await drawn();
-  const chip = w.locator('.branch.closed', { hasText: /ещё/ }).first();
-  await expect.poll(() => chip.innerText()).toMatch(/^ещё \d+ (реб|дет)/);
-  const place = async () => { const b = (await w.locator('.branch').filter({ hasText: '−' }).first().boundingBox())!; return [b.x + b.width / 2, b.y]; };
+  const chip = w.locator('.branch.closed', { hasText: /брат|сестр/ }).first();
+  await expect.poll(() => chip.innerText()).toMatch(/^\+\d+ (брат|сестр)/);
+  const place = async () => { const b = (await w.locator('.branch').filter({ hasText: 'свернуть' }).first().boundingBox())!; return [b.x + b.width / 2, b.y]; };
   const box = (await chip.boundingBox())!;
   await chip.click();
   await expect.poll(drawn).toBeGreaterThan(start);
   await w.waitForTimeout(500);
-  const open = w.locator('.branch').filter({ hasText: '−' });
+  const open = w.locator('.branch').filter({ hasText: 'свернуть' });
   const spots = await Promise.all((await open.all()).map((o) => o.boundingBox()));
   expect(spots.some((b) => Math.abs(b!.x + b!.width / 2 - box.x - box.width / 2) < 2 && Math.abs(b!.y - box.y) < 2), JSON.stringify([box, spots, await place()])).toBe(true);
   await fold.click();
@@ -120,13 +120,13 @@ test('side branches unfold under the pointer and fold back; search unfolds the w
   const inSight = () => w.evaluate(() => { const c = document.querySelector('.canvas')!.getBoundingClientRect(); return [...document.querySelectorAll('.canvas g[data-node]')].filter((g) => { const r = g.getBoundingClientRect(); return r.left >= c.left - 1 && r.right <= c.right + 1 && r.top >= c.top - 1 && r.bottom <= c.bottom + 1; }).length; });
   for (const v of await view.locator('option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value))) {
     await view.selectOption('all');
-    if (await all.count()) await all.click();
+    if (await all.isEnabled()) await all.click();
     await view.selectOption(v);
     await w.waitForTimeout(80);
     if (await w.locator('.canvas g[data-node]').count()) expect(await inSight(), v).toBeGreaterThan(0);
   }
   await view.selectOption('all');
-  await w.getByRole('button', { name: 'Свернуть всё' }).click();
+  if (await fold.isEnabled()) await fold.click();
 }, 60000);
 
 test('a card with typed text asks before it closes', async () => {
