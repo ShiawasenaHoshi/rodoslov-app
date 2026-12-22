@@ -3,7 +3,7 @@
 Lets an MCP client (Claude Desktop, Claude Code) answer questions about the tree open in Rodoslov and edit it when the
 user asks. The app itself still makes no network calls and needs no LLM.
 
-    Claude ⇄ stdio ⇄ dist-app/mcp/server.cjs ⇄ assistant.sock (mode 0600, in userData) ⇄ main process ⇄ OpenDocument
+    Claude ⇄ stdio ⇄ dist-app/mcp/server.cjs ⇄ assistant.sock (mode 0600, in userData; a named pipe on Windows) ⇄ main process ⇄ OpenDocument
 
 - `src/assistant/tools.ts`: the tools, their schemas and the instructions the client gets. No imports, shared by both ends.
 - `src/mcp/server.ts`: the stdio server. Holds no data and never opens a file. Runs on the app's own executable

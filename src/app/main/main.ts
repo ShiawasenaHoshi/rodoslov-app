@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -8,17 +8,21 @@ import { basename, dirname, extname, join, resolve, sep as sepPath } from 'node:
 import { pathToFileURL } from 'node:url';
 import { callTool, Refusal } from '../../assistant/assistant.ts';
 import type { AssistantHost } from '../../assistant/assistant.ts';
+import { socketFor } from '../../assistant/socket-path.ts';
 import { createArchive, importDocumentFile, listFiles, listSubfolders, makeRoomFor, restoreArchive } from '../../core/edit/files.ts';
+import { diskName, moveSync } from '../../core/platform.ts';
 import { sameFile } from '../../core/workspace/export.ts';
 import type { Api, ApiName, AssistantNews, DocState, PageSize, Reply } from '../bridge.ts';
 import { listenForAssistant } from './assistant-socket.ts';
 import type { Answer } from './assistant-socket.ts';
-import { addToClaude } from './claude-config.ts';
+import { addToClaude, claudeConfigs } from './claude-config.ts';
 import { OpenDocument } from './document.ts';
 import { errorRu } from './errors-ru.ts';
 
 if (process.env.RODOSLOV_USER_DATA) app.setPath('userData', process.env.RODOSLOV_USER_DATA);
 app.setName('Родослов');
+const isMac = process.platform === 'darwin';
+if (!isMac) app.setAppUserModelId('me.rozhnikov.rodoslov');
 protocol.registerSchemesAsPrivileged([{ scheme: 'rodoslov-doc', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
 const EMPTY = join(import.meta.dirname, '../assets/empty.atdb');
@@ -41,7 +45,7 @@ function storeSettings(): void {
   mkdirSync(app.getPath('userData'), { recursive: true });
   const tmp = `${settingsPath()}.tmp`;
   writeFileSync(tmp, JSON.stringify(settings, null, 2));
-  renameSync(tmp, settingsPath());
+  moveSync(tmp, settingsPath());
 }
 
 let win: BrowserWindow | null = null;
@@ -62,18 +66,19 @@ function remember(file: string): void {
 }
 function decorate(): void {
   if (!win) return;
-  win.setTitle(doc ? basename(doc.file) : 'Родослов');
+  // a Mac shows the unsaved mark itself
+  win.setTitle(isMac ? (doc ? basename(doc.file) : 'Родослов') : `${doc?.dirty ? '• ' : ''}${doc ? `${basename(doc.file)} — ` : ''}Родослов`);
   win.setRepresentedFilename(doc?.file ?? '');
   win.setDocumentEdited(doc?.dirty ?? false);
 }
-const ATDB = [{ name: 'Древо Жизни', extensions: ['atdb'] }];
+const ATDB = [{ name: 'Файл древа', extensions: ['atdb'] }];
 
 async function askOpen(filters = ATDB): Promise<string | null> {
   const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters });
   return r.filePaths[0] ?? null;
 }
 async function askSave(defaultPath: string, name: string, ext: string): Promise<string | null> {
-  const r = await dialog.showSaveDialog(win!, { defaultPath, filters: [{ name, extensions: [ext] }] });
+  const r = await dialog.showSaveDialog(win!, { defaultPath: join(dirname(defaultPath), diskName(basename(defaultPath))), filters: [{ name, extensions: [ext] }] });
   return r.canceled || !r.filePath ? null : r.filePath;
 }
 async function choose(message: string, detail: string, buttons: string[], cancelId: number): Promise<number> {
@@ -126,7 +131,7 @@ async function openAsking(file: string): Promise<OpenDocument | null> {
         opts.fresh = true;
       } else if (!opts.force && /is being edited by user/.test(text)) {
         const who = /user "(.+?)"/.exec(text)?.[1] ?? '';
-        const n = await choose(`Файл редактирует пользователь «${who}»`, 'Если файл открыт в «Древе Жизни», сначала закройте его там. Открывайте всё равно, только если та программа уже не работает: иначе чьи-то правки пропадут.', ['Отмена', 'Открыть всё равно'], 0);
+        const n = await choose(`Файл редактирует пользователь «${who}»`, 'Если файл открыт в другой программе, сначала закройте его там. Открывайте всё равно, только если та программа уже не работает: иначе чьи-то правки пропадут.', ['Отмена', 'Открыть всё равно'], 0);
         if (n === 0) return null;
         opts.force = true;
       } else throw e;
@@ -184,7 +189,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
   async connectClaude() {
     if (!app.isPackaged) throw new Error('Подключить можно только собранное приложение.');
     if (/^\/Volumes\/|\/AppTranslocation\//.test(process.execPath)) throw new Error('Сначала перенесите «Родослов» в папку «Программы» и откройте его оттуда.');
-    addToClaude(join(homedir(), 'Library/Application Support/Claude/claude_desktop_config.json'), { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath() } });
+    for (const config of claudeConfigs(homedir())) addToClaude(config, { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath() } });
   },
   async current() {
     if (!doc && pendingFile) { const f = pendingFile; pendingFile = null; return openPath(f); }
@@ -197,7 +202,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
     return f ? openPath(f) : null;
   },
   async create() {
-    const f = await askSave(join(app.getPath('documents'), 'Моё древо.atdb'), 'Древо Жизни', 'atdb');
+    const f = await askSave(join(app.getPath('documents'), 'Моё древо.atdb'), 'Файл древа', 'atdb');
     if (!f) return null;
     if (doc && (await sameFile(doc.file, f))) throw new Error('Этот файл сейчас открыт. Выберите для нового древа другое имя.');
     const leave = await askLeave();
@@ -211,7 +216,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
   async save() { const d = need(); const s = await d.save(); deletions.delete(d); decorate(); return s; },
   async saveAs() {
     const d = need();
-    const f = await askSave(d.file, 'Древо Жизни', 'atdb');
+    const f = await askSave(d.file, 'Файл древа', 'atdb');
     if (!f) return null;
     if (await sameFile(f, d.file)) return api.save();
     await d.saveCopy(f);
@@ -222,7 +227,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
   },
   async saveFiltered(persons) {
     const d = need();
-    const f = await askSave(near(`${basename(d.file, '.atdb')} (часть).atdb`), 'Древо Жизни', 'atdb');
+    const f = await askSave(near(`${basename(d.file, '.atdb')} (часть).atdb`), 'Файл древа', 'atdb');
     return f ? { file: f, ...(await d.saveFiltered(f, persons)) } : null;
   },
   async addFrom() {
@@ -268,7 +273,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
   async restore() {
     const zip = await askOpen([{ name: 'Архив', extensions: ['zip'] }]);
     if (!zip) return null;
-    const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], message: 'Куда распаковать архив', buttonLabel: 'Распаковать' });
+    const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], message: 'Куда распаковать архив', title: 'Куда распаковать архив', buttonLabel: 'Распаковать' });
     return r.filePaths[0] ? openPath(await restoreArchive(zip, r.filePaths[0])) : null;
   },
   async pickBytes() {
@@ -336,7 +341,7 @@ ipcMain.handle('call', (e, name: ApiName, args: unknown[]): Promise<Reply> => {
 });
 
 // ── assistant: off unless the user turns it on; see docs/design/assistant.md ──
-const socketPath = (): string => join(app.getPath('userData'), 'assistant.sock');
+const socketPath = (): string => socketFor(app.getPath('userData'));
 const access = (): 'off' | 'read' | 'edit' => { const a = settings.values.assistant; return a === 'read' || a === 'edit' ? a : 'off'; };
 const started = Date.now();
 let assistant: Server | null = null;
@@ -392,23 +397,24 @@ async function answerAssistant(tool: string, args: unknown): Promise<Answer> {
 }
 
 // ── menu ──
-const cmd = (label: string, id: string, accelerator?: string): MenuItemConstructorOptions => ({ label, ...(accelerator ? { accelerator } : {}), click: () => win?.webContents.send('menu', id) });
+const cmd = (label: string, id: string, accelerator?: string): MenuItemConstructorOptions => ({ label, ...(accelerator ? { accelerator: accelerator.replace('Cmd', 'CmdOrCtrl') } : {}), click: () => win?.webContents.send('menu', id) });
 const sep: MenuItemConstructorOptions = { type: 'separator' };
 function buildMenu(): void {
   const recent = settings.recent.filter((f) => existsSync(f)).map((f): MenuItemConstructorOptions => ({ label: basename(f), toolTip: f, click: () => void openAndSend(f) }));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] },
+    ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
     { label: 'Файл', submenu: [
       cmd('Новый…', 'new', 'Cmd+Shift+N'), cmd('Открыть…', 'open', 'Cmd+O'), { label: 'Недавние', submenu: recent.length ? recent : [{ label: 'Пусто', enabled: false }] }, sep,
       cmd('Сохранить', 'save', 'Cmd+S'), cmd('Сохранить как…', 'saveAs', 'Cmd+Shift+S'), cmd('Сохранить отфильтрованных как…', 'saveFiltered'), sep,
       cmd('Добавить данные из файла…', 'addFrom'), cmd('Импорт GEDCOM…', 'importGedcom'), cmd('Экспорт GEDCOM…', 'exportGedcom'), sep,
-      cmd('Создать архив…', 'archive'), cmd('Восстановить из архива…', 'restore'), sep, cmd('Печать и PDF…', 'print', 'Cmd+P'), sep, cmd('Закрыть файл', 'closeFile', 'Cmd+Shift+W'), { role: 'close', label: 'Закрыть окно' },
+      cmd('Создать архив…', 'archive'), cmd('Восстановить из архива…', 'restore'), sep, cmd('Печать и PDF…', 'print', 'Cmd+P'), sep, cmd('Закрыть файл', 'closeFile', 'Cmd+Shift+W'),
+      ...(isMac ? [{ role: 'close', label: 'Закрыть окно' } as MenuItemConstructorOptions] : [sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'quit', label: 'Выход' } as MenuItemConstructorOptions]),
     ] },
-    { label: 'Правка', submenu: [cmd('Отменить', 'undo', 'Cmd+Z'), cmd('Повторить', 'redo', 'Cmd+Shift+Z'), cmd('История изменений…', 'history'), sep, { role: 'cut', label: 'Вырезать' }, { role: 'copy', label: 'Копировать' }, { role: 'paste', label: 'Вставить' }, { role: 'selectAll', label: 'Выбрать всё' }, sep, cmd('Найти…', 'palette', 'Cmd+K'), cmd('Поиск в списке', 'find', 'Cmd+F')] },
+    { label: 'Правка', submenu: [cmd('Отменить', 'undo', 'Cmd+Z'), cmd('Повторить', 'redo', isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y'), cmd('История изменений…', 'history'), sep, { role: 'cut', label: 'Вырезать' }, { role: 'copy', label: 'Копировать' }, { role: 'paste', label: 'Вставить' }, { role: 'selectAll', label: 'Выбрать всё' }, sep, cmd('Найти…', 'palette', 'Cmd+K'), cmd('Поиск в списке', 'find', 'Cmd+F')] },
     { label: 'Добавить', submenu: [cmd('Человека…', 'addPerson', 'Cmd+N'), cmd('Событие…', 'addEvent', 'Cmd+E'), cmd('Документ…', 'addDocument', 'Cmd+D'), cmd('Место…', 'addPlace'), cmd('Источник…', 'addSource'), cmd('Род…', 'addClan'), cmd('Задачу…', 'addTask')] },
     { label: 'Вид', submenu: [cmd('Люди', 'go:people', 'Cmd+1'), cmd('Древо', 'go:tree', 'Cmd+2'), cmd('События', 'go:events', 'Cmd+3'), cmd('Документы', 'go:documents', 'Cmd+4'), cmd('Места', 'go:places', 'Cmd+5'), cmd('Источники', 'go:sources', 'Cmd+6'), cmd('Роды', 'go:clans', 'Cmd+7'), cmd('Задачи', 'go:tasks', 'Cmd+8'), cmd('Отчёты', 'go:reports', 'Cmd+9'), cmd('Замечания', 'go:checks', 'Cmd+0'), sep, cmd('Назад', 'back', 'Cmd+['), cmd('Вперёд', 'forward', 'Cmd+]'), sep, { role: 'togglefullscreen', label: 'Во весь экран' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' } as MenuItemConstructorOptions])] },
     { label: 'Инструменты', submenu: [cmd('Степень родства…', 'kinship'), cmd('Поиск дублей', 'go:duplicates'), cmd('Типы событий и поля…', 'schema'), cmd('Календарь памятных дат', 'go:calendar')] },
-    { role: 'windowMenu', label: 'Окно' },
+    isMac ? { role: 'windowMenu', label: 'Окно' } : { label: 'Справка', submenu: [{ label: 'О программе «Родослов»', click: () => void dialog.showMessageBox(win!, { type: 'info', message: 'Родослов', detail: `Версия ${app.getVersion()}` }) }] },
   ]));
 }
 async function openAndSend(file: string): Promise<void> {
@@ -427,7 +433,7 @@ async function openAndSend(file: string): Promise<void> {
 // ── window ──
 function createWindow(): void {
   win = new BrowserWindow({
-    width: 1360, height: 860, minWidth: 940, minHeight: 600, title: 'Родослов', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 },
+    width: 1360, height: 860, minWidth: 940, minHeight: 600, title: 'Родослов', ...(isMac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 18 } } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1b19' : '#faf9f6',
     webPreferences: { preload: join(import.meta.dirname, '../preload/preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
@@ -454,14 +460,26 @@ app.on('open-file', (e, path) => {
   if (win && !win.webContents.isLoading()) void openAndSend(path);
   else pendingFile = path;
 });
+const treeIn = (args: readonly string[], cwd: string): string | null => {
+  const arg = args.find((a) => a.toLowerCase().endsWith('.atdb'));
+  return arg && existsSync(resolve(cwd, arg)) ? resolve(cwd, arg) : null;
+};
+// Windows starts the program once more for every file opened from a folder
+app.on('second-instance', (_e, argv, cwd) => {
+  const f = treeIn(argv.slice(1), cwd);
+  if (win?.isMinimized()) win.restore();
+  win?.show();
+  if (!f) return;
+  if (win && !win.webContents.isLoading()) void openAndSend(f);
+  else pendingFile = f;
+});
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', () => app.quit());
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else void app.whenReady().then(() => {
   settings = loadSettings();
-  const arg = process.argv.slice(1).find((a) => a.endsWith('.atdb'));
-  if (arg && existsSync(arg)) pendingFile = arg;
+  pendingFile = treeIn(process.argv.slice(1), process.cwd()) ?? pendingFile;
   // the app never talks to the network
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: /^(https?|wss?|ftp):/i.test(d.url) }));
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));

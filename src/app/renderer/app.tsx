@@ -12,6 +12,7 @@ import { CalendarSection, ChecksSection, DuplicatesSection, MergeDialog, StatsSe
 import { GedcomExportDialog, GedcomImportDialog, ReportsSection, SaveFilteredDialog } from './reports.tsx';
 import { useApp } from './store.tsx';
 import type { Section } from './store.tsx';
+import { fileName, folderName, isMac, keys } from './os.ts';
 import { TreeSection } from './tree.tsx';
 import { Btn, Dialog, Icon } from './ui.tsx';
 import { Viewer } from './viewer.tsx';
@@ -19,10 +20,10 @@ import { Viewer } from './viewer.tsx';
 const NAV: readonly (readonly [Section, string])[] = [['people', 'Люди'], ['tree', 'Древо'], ['events', 'События'], ['documents', 'Документы'], ['places', 'Места'], ['sources', 'Источники'], ['clans', 'Роды'], ['tasks', 'Задачи']];
 const NAV2: readonly (readonly [Section, string])[] = [['reports', 'Отчёты'], ['calendar', 'Памятные даты'], ['stats', 'Статистика'], ['checks', 'Замечания'], ['duplicates', 'Дубли']];
 const COMMANDS: Command[] = [
-  ...[...NAV, ...NAV2].map(([s, l]) => ({ id: `go:${s}`, label: `Раздел: ${l}` })), { id: 'addPerson', label: 'Добавить человека', keys: '⌘N' }, { id: 'addEvent', label: 'Добавить событие', keys: '⌘E' }, { id: 'addDocument', label: 'Добавить документ', keys: '⌘D' },
+  ...[...NAV, ...NAV2].map(([s, l]) => ({ id: `go:${s}`, label: `Раздел: ${l}` })), { id: 'addPerson', label: 'Добавить человека', keys: keys('⌘N') }, { id: 'addEvent', label: 'Добавить событие', keys: keys('⌘E') }, { id: 'addDocument', label: 'Добавить документ', keys: keys('⌘D') },
   { id: 'addPlace', label: 'Добавить место' }, { id: 'addSource', label: 'Добавить источник' }, { id: 'addClan', label: 'Добавить род' }, { id: 'addTask', label: 'Добавить задачу' },
-  { id: 'save', label: 'Сохранить', keys: '⌘S' }, { id: 'saveAs', label: 'Сохранить как…', keys: '⇧⌘S' }, { id: 'history', label: 'История изменений' }, { id: 'kinship', label: 'Степень родства' }, { id: 'schema', label: 'Типы событий и поля' },
-  { id: 'exportGedcom', label: 'Экспорт GEDCOM' }, { id: 'importGedcom', label: 'Импорт GEDCOM' }, { id: 'addFrom', label: 'Добавить данные из файла' }, { id: 'archive', label: 'Создать архив' }, { id: 'print', label: 'Печать и PDF', keys: '⌘P' }, { id: 'settings', label: 'Настройки', keys: '⌘,' },
+  { id: 'save', label: 'Сохранить', keys: keys('⌘S') }, { id: 'saveAs', label: 'Сохранить как…', keys: keys('⇧⌘S') }, { id: 'history', label: 'История изменений' }, { id: 'kinship', label: 'Степень родства' }, { id: 'schema', label: 'Типы событий и поля' },
+  { id: 'exportGedcom', label: 'Экспорт GEDCOM' }, { id: 'importGedcom', label: 'Импорт GEDCOM' }, { id: 'addFrom', label: 'Добавить данные из файла' }, { id: 'archive', label: 'Создать архив' }, { id: 'print', label: 'Печать и PDF', keys: keys('⌘P') }, { id: 'settings', label: 'Настройки', keys: keys('⌘,') },
 ];
 
 /** One broken screen must not take unsaved work with it. */
@@ -87,16 +88,16 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
   const seen = useRef(made?.guid);
   useEffect(() => { if (made && made.guid !== seen.current && m?.meta(made.guid)) { seen.current = made.guid; a.select(made.table, m.meta(made.guid)!.recId); } }, [made, m]); // eslint-disable-line
 
-  const undoBtn = doc && <><Btn icon="undo" kind="ghost" title={doc.undo === null ? 'Нечего отменять' : `Отменить: ${doc.undo} (⌘Z)`} disabled={doc.undo === null} onClick={() => exec('undo')} /><Btn icon="redo" kind="ghost" title={doc.redo === null ? 'Нечего повторять' : `Повторить: ${doc.redo} (⇧⌘Z)`} disabled={doc.redo === null} onClick={() => exec('redo')} /></>;
+  const undoBtn = doc && <><Btn icon="undo" kind="ghost" title={doc.undo === null ? 'Нечего отменять' : `Отменить: ${doc.undo} (${keys('⌘Z')})`} disabled={doc.undo === null} onClick={() => exec('undo')} /><Btn icon="redo" kind="ghost" title={doc.redo === null ? 'Нечего повторять' : `Повторить: ${doc.redo} (${isMac ? '⇧⌘Z' : 'Ctrl+Y'})`} disabled={doc.redo === null} onClick={() => exec('redo')} /></>;
   return <>
     {!doc || !m ? <Welcome recent={recent} exec={exec} open={(f) => load(() => bridge.open(f))} /> : <div className="shell">
       <nav className="sidebar" aria-label="Разделы">
         <div className="drag" />
         <div className="file"><strong title={doc.file}>{doc.name}</strong><small>{doc.dirty ? 'есть несохранённые правки' : 'сохранено'}</small></div>
-        <button className="nav-search" onClick={() => exec('palette')}><Icon name="search" size={15} />Найти<kbd>⌘K</kbd></button>
+        <button className="nav-search" onClick={() => exec('palette')}><Icon name="search" size={15} />Найти<kbd>{keys('⌘K')}</kbd></button>
         {NAV.map(([s, l]) => <button key={s} className={s === section ? 'on' : ''} aria-current={s === section ? 'page' : undefined} onClick={() => go(s)}><Icon name={s} />{l}</button>)}
         <hr />{NAV2.map(([s, l]) => <button key={s} className={s === section ? 'on' : ''} aria-current={s === section ? 'page' : undefined} onClick={() => go(s)}><Icon name={s} />{l}</button>)}
-        <span className="grow" /><div className="side-foot">{undoBtn}<span className="grow" /><Btn icon="save" kind={doc.dirty ? 'primary' : 'ghost'} title="Сохранить (⌘S)" disabled={!doc.dirty} onClick={() => exec('save')} /></div>
+        <span className="grow" /><div className="side-foot">{undoBtn}<span className="grow" /><Btn icon="save" kind={doc.dirty ? 'primary' : 'ghost'} title={`Сохранить (${keys('⌘S')})`} disabled={!doc.dirty} onClick={() => exec('save')} /></div>
       </nav>
       <Guard name={section}>{section === 'people' ? <ListSection key="people" table={T.Person} title="Люди" /> : section === 'events' ? <ListSection key="events" table={T.Event} title="События" /> : section === 'documents' ? <ListSection key="documents" table={T.Document} title="Документы" />
         : section === 'places' ? <ListSection key="places" table={T.Place} title="Места" /> : section === 'sources' ? <ListSection key="sources" table={T.Source} title="Источники" /> : section === 'clans' ? <ListSection key="clans" table={T.Clan} title="Роды" /> : section === 'tasks' ? <ListSection key="tasks" table={T.Task} title="Задачи" />
@@ -129,7 +130,7 @@ function Confirm({ title, text, ok, danger, run, onClose }: { title: string; tex
 }
 function Welcome({ recent, exec, open }: { recent: string[]; exec: (id: string) => void; open: (f: string) => void }) {
   const [list] = useState(recent);
-  return <main className="welcome"><div className="drag" /><div><h1>Родослов</h1><p>Открывает файлы «Древа Жизни» (.atdb), правит и сохраняет их обратно. Интернет не нужен.</p>
+  return <main className="welcome"><div className="drag" /><div><h1>Родослов</h1><p>Открывает файлы .atdb, правит и сохраняет их обратно. Интернет не нужен.</p>
     <div className="welcome-actions"><Btn kind="primary" onClick={() => exec('open')}>Открыть файл…</Btn><Btn onClick={() => exec('new')}>Новое древо…</Btn><Btn kind="ghost" onClick={() => exec('restore')}>Из архива…</Btn></div>
-    {list.length > 0 && <><h2>Недавние</h2>{list.map((f) => <button key={f} className="recent" onClick={() => open(f)}><strong>{f.split('/').at(-1)}</strong><small>{f.split('/').slice(0, -1).join('/')}</small></button>)}</>}</div></main>;
+    {list.length > 0 && <><h2>Недавние</h2>{list.map((f) => <button key={f} className="recent" onClick={() => open(f)}><strong>{fileName(f)}</strong><small>{folderName(f)}</small></button>)}</>}</div></main>;
 }

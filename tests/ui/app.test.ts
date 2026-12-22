@@ -1,9 +1,10 @@
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 import type { ElectronApplication, Page } from 'playwright';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { crash, removeDir } from '../helpers/kill.ts';
 import { openAtdb } from '../../src/core/atdb/open.ts';
 import { readGeneryLayer } from '../../src/core/atdb/read-layer.ts';
 import { buildModel } from '../../src/model/model.ts';
@@ -32,7 +33,7 @@ async function launch(): Promise<void> {
 }
 beforeAll(async () => { cpSync(join(REPO, 'tests/fixtures/genery/Pushkin.atdb'), file); await launch(); }, 60000);
 // unsaved edits would bring up a native question that nobody answers here
-afterAll(() => { app.process().kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+afterAll(() => { crash(app.process().pid!); removeDir(dir); });
 
 test('a relative is added, edited, undone, redone and saved into the same file', async () => {
   await pickPerson('Пушкин Лев Сергеевич');
@@ -92,8 +93,8 @@ test('side branches unfold under the pointer and fold back; search unfolds the w
   const all = w.getByRole('button', { name: 'Развернуть всё' });
   const fold = w.getByRole('button', { name: 'Свернуть всё' });
   const start = await drawn();
-  const chip = w.locator('.branch.closed', { hasText: /брат/ }).first();
-  await expect.poll(() => chip.innerText()).toMatch(/^\+\d+ (брат|сест)/);
+  const chip = w.locator('.branch.closed', { hasText: /ещё/ }).first();
+  await expect.poll(() => chip.innerText()).toMatch(/^ещё \d+ (реб|дет)/);
   const place = async () => { const b = (await w.locator('.branch').filter({ hasText: '−' }).first().boundingBox())!; return [b.x + b.width / 2, b.y]; };
   const box = (await chip.boundingBox())!;
   await chip.click();
@@ -228,7 +229,7 @@ test('unsaved edits survive a crash', async () => {
   await w.locator('dialog button[type=submit]').click();
   await w.locator('dialog').waitFor({ state: 'detached' });
   const pid = app.process().pid!;
-  process.kill(pid, 'SIGKILL');
+  crash(pid);
   await new Promise((r) => setTimeout(r, 1500));
   await launch();
   await expect.poll(() => w.locator('.file small').innerText()).toContain('несохранённые');

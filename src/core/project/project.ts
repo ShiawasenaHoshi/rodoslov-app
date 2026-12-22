@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, parse, resolve } from 'node:path';
 import { openAtdb } from '../atdb/open.ts';
 import { sha256File } from '../hash.ts';
+import { move } from '../platform.ts';
 import { ProjectError } from './errors.ts';
 
 export const BASE_FILE = 'atdb/base.atdb';
@@ -100,7 +101,7 @@ export async function exportAtdb(
     await chmod(tmp, 0o644);
     const sha256 = await sha256File(tmp);
     if (sha256 !== project.base.sha256) throw new ProjectError('exported file differs from the exchange base');
-    await rename(tmp, out);
+    await move(tmp, out);
     return { outPath: out, sha256, unchanged: true };
   } catch (e) {
     await rm(tmp, { force: true });

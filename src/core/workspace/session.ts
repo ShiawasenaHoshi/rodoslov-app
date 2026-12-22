@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, lstat, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { foreignLockHolder, lockPathFor, readLock, removeOurLock, writeOurLock } from '../atdb/genery-lock.ts';
 import { sha256File } from '../hash.ts';
+import { move } from '../platform.ts';
 import { ProjectError } from '../project/errors.ts';
 import { fkViolations, lockedCopy, verify } from './export.ts';
 import { countOpsInJournal } from './journal-store.ts';
@@ -68,7 +69,7 @@ async function writeSession(sidecar: string, s: SessionInfo): Promise<void> {
   const path = join(sidecar, SESSION_FILE);
   const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
   await writeFile(tmp, `${JSON.stringify(s, null, 2)}\n`);
-  await rename(tmp, path);
+  await move(tmp, path);
 }
 
 function lockedMessage(file: string, holder: string): string {
@@ -122,7 +123,7 @@ export async function openFile(
   if (existsSync(sidecar) && prev === null) {
     // a first open that was cut short (no space, power) leaves a folder nobody has edited in
     if (hasEdits(sidecar)) throw new ProjectError(`${sidecar} exists but is not an open-file sidecar (no ${SESSION_FILE}); move it away`);
-    await rename(sidecar, `${sidecar}.old-${now.toISOString().replaceAll(':', '-')}`);
+    await move(sidecar, `${sidecar}.old-${now.toISOString().replaceAll(':', '-')}`);
   }
   // our own save, cut short after the file was replaced and before the session was written
   const work = join(sidecar, WORK_FILE);
@@ -134,7 +135,7 @@ export async function openFile(
           `its sidecar holds edits made against the old version. Pass --fresh to set that sidecar aside and start from the file as it is now`,
       );
     }
-    await rename(sidecar, `${sidecar}.old-${now.toISOString().replaceAll(':', '-')}`);
+    await move(sidecar, `${sidecar}.old-${now.toISOString().replaceAll(':', '-')}`);
     prev = null;
   }
   if (prev) {
@@ -218,7 +219,7 @@ export async function saveFile(file: string, opts: { force?: boolean } = {}): Pr
       const bakTmp = `${tmp}.bak`;
       try {
         await copyFile(path, bakTmp);
-        await rename(bakTmp, bak);
+        await move(bakTmp, bak);
       } catch (e) {
         await rm(bakTmp, { force: true });
         throw e;
@@ -226,7 +227,7 @@ export async function saveFile(file: string, opts: { force?: boolean } = {}): Pr
     }
     // the file must still be what we checked: a writer between check and rename would be lost
     if (!sameDisk(await diskState(path), session.disk)) throw new ProjectError(`${basename(path)} changed on disk during save; nothing was written`);
-    await rename(tmp, path);
+    await move(tmp, path);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;

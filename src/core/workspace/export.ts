@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, realpath, rename, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openAtdb } from '../atdb/open.ts';
 import { sha256File } from '../hash.ts';
+import { move } from '../platform.ts';
 import { ProjectError } from '../project/errors.ts';
 import type { Workspace } from './workspace.ts';
 
@@ -16,7 +17,7 @@ async function canonical(path: string): Promise<string> {
 export async function sameFile(a: string, b: string): Promise<boolean> {
   if ((await canonical(a)) === (await canonical(b))) return true;
   if (!existsSync(a) || !existsSync(b)) return false;
-  const [sa, sb] = await Promise.all([stat(a), stat(b)]);
+  const [sa, sb] = await Promise.all([stat(a, { bigint: true }), stat(b, { bigint: true })]);
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
@@ -89,7 +90,7 @@ export async function exportWorkspace(
     await chmod(tmp, 0o644);
     verify(tmp, fkViolations(ws.project.baseFile));
     const sha256 = await sha256File(tmp);
-    await rename(tmp, out);
+    await move(tmp, out);
     return { outPath: out, sha256, unchanged: sha256 === ws.project.base.sha256 };
   } catch (e) {
     await rm(tmp, { force: true });

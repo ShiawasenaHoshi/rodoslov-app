@@ -16,7 +16,7 @@ import { buildModel } from '../../src/model/model.ts';
 import type { Model } from '../../src/model/model.ts';
 import { sampleTree, makeTempDir, privateTree } from '../helpers/fixtures.ts';
 
-const EMPTY = new URL('../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../assets/empty.atdb');
 const ALL: GedcomExportOptions = { includeLiving: true, mainPhotosOnly: false, julianToGregorian: false, now: new Date(2026, 0, 2) };
 
 const load = (file: string): Model => buildModel(readSnapshot(file, file).layer);

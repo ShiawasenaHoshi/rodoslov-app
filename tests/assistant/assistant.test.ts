@@ -2,6 +2,7 @@ import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { socketFor } from '../../src/assistant/socket-path.ts';
 import { addToClaude } from '../../src/app/main/claude-config.ts';
 import { listenForAssistant } from '../../src/app/main/assistant-socket.ts';
 import { OpenDocument } from '../../src/app/main/document.ts';
@@ -157,11 +158,12 @@ it('adds itself to the settings of Claude and keeps the rest', async () => {
 });
 
 it('the socket is private and survives rubbish', async () => {
-  const path = join(await makeTempDir(), 's.sock');
-  writeFileSync(path, '');
+  const path = socketFor(await makeTempDir());
+  const pipe = process.platform === 'win32';
+  if (!pipe) writeFileSync(path, '');
   const server = listenForAssistant(path, async (tool) => ({ ok: true, text: tool }));
   await new Promise((r) => server.once('listening', r));
-  expect(statSync(path).mode & 0o777).toBe(0o600);
+  if (!pipe) expect(statSync(path).mode & 0o777).toBe(0o600);
   const say = (text: string) => new Promise<string>((ok) => { const s = connect(path); let got = ''; s.on('data', (d) => { got += String(d); }); s.on('close', () => ok(got)); s.write(text); });
   expect(await say('rubbish\n')).toContain('Непонятный');
   expect(JSON.parse(await say('{"tool":"a"}\n'))).toEqual({ ok: true, text: 'a' });

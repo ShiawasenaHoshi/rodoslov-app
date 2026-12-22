@@ -2,12 +2,12 @@
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import type { Socket } from 'node:net';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
+import { defaultUserData, socketFor } from '../assistant/socket-path.ts';
 import { INSTRUCTIONS, jsonSchema, TOOLS } from '../assistant/tools.ts';
 
-const SOCKET = process.env.RODOSLOV_SOCKET ?? join(homedir(), 'Library/Application Support/Родослов/assistant.sock');
+const SOCKET = process.env.RODOSLOV_SOCKET ?? socketFor(defaultUserData());
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const dial = (): Promise<Socket | null> => new Promise((ok) => { const s = connect(SOCKET); s.once('connect', () => ok(s)); s.once('error', () => ok(null)); });
@@ -15,11 +15,13 @@ const dial = (): Promise<Socket | null> => new Promise((ok) => { const s = conne
 async function reach(): Promise<Socket> {
   let s = await dial();
   if (s) return s;
-  // this process runs on the app's own executable, so the bundle is three levels up
+  // this process runs on the app's own executable; on a Mac the bundle is three levels up
   const bundle = /^(.*\.app)\/Contents\/MacOS\//.exec(process.execPath)?.[1];
-  if (bundle && !bundle.includes('/node_modules/')) {
+  const exe = process.platform === 'win32' && !/^(node|electron)\.exe$/i.test(basename(process.execPath));
+  if (exe || (bundle && !bundle.includes('/node_modules/'))) {
     const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
-    spawn('/usr/bin/open', ['-g', bundle], { env, stdio: 'ignore' }).on('error', () => {});
+    const child = exe ? spawn(process.execPath, [], { env, stdio: 'ignore', detached: true }) : spawn('/usr/bin/open', ['-g', bundle!], { env, stdio: 'ignore' });
+    child.on('error', () => {}).unref();
     for (let i = 0; i < 60 && !s; i++) { await sleep(300); s = await dial(); }
   }
   if (!s) throw new Error('Родослов не отвечает: он закрыт, или помощник в нём выключен. Откройте программу и проверьте Настройки → Помощник.');

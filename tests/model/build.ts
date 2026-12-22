@@ -9,7 +9,7 @@ import { buildModel } from '../../src/model/model.ts';
 import type { Model } from '../../src/model/model.ts';
 import { sampleTree, makeTempDir } from '../helpers/fixtures.ts';
 
-const EMPTY = new URL('../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../assets/empty.atdb');
 
 export interface PersonSpec { sex?: 1 | 2; name?: string; surname?: string; birthSurname?: string; patronymic?: string }
 /** [role, person key] pairs; the date uses the CLI syntax of `parseGDate`. */

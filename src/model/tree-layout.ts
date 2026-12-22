@@ -52,8 +52,8 @@ export interface TreeBranch {
   /** People who are not drawn because the branch is closed. */
   hidden: number;
   collapsed: boolean;
-  /** Who is right behind the handle, and how many of them. */
-  what: 'parents' | 'children' | 'siblings';
+  /** Who is right behind the handle, and how many of them; 'moreChildren' when one child is drawn already. */
+  what: 'parents' | 'children' | 'moreChildren';
   near: number;
 }
 export interface TreeNode {
@@ -307,7 +307,7 @@ class Walker {
         n.under.add(pair.key);
         const self: Kid = { node: n, adopted: child.adopted, pair };
         const all = full ? this.kidsOf(pair).filter((c) => c.person === n.person || ok(c.person)) : [];
-        if (all.length > 1) owner.downInfo = { branch: downBranch(guid(owner.person)), collapsed: collapsed.has(downBranch(guid(owner.person))), what: 'siblings', near: all.length - 1 };
+        if (all.length > 1) owner.downInfo = { branch: downBranch(guid(owner.person)), collapsed: collapsed.has(downBranch(guid(owner.person))), what: 'moreChildren', near: all.length - 1 };
         if (all.length > 1 && !owner.downInfo!.collapsed) for (const c of all) fam.kids.push(c.person === n.person ? self : newKid(c, pair, owner, n.side));
         if (!fam.kids.includes(self)) fam.kids.push(self);
       }

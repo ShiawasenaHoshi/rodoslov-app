@@ -94,7 +94,7 @@ export function Dialog({ title, children, footer, onClose, wide, onSubmit, unsav
     onCancel={(e) => { e.preventDefault(); if (e.target === e.currentTarget) onClose(); }}
     // the browser may refuse to keep a dialog open; ours closes only by leaving the page
     onClose={(e) => { if (e.target === e.currentTarget && ref.current?.isConnected && !ref.current.open) ref.current.showModal(); }}>
-    {onSubmit ? <form onChange={() => setTyped(true)} onSubmit={(e) => { e.preventDefault(); onSubmit(); }} onKeyDown={(e) => { if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); onSubmit(); } }}>{body}</form> : <div className="form">{body}</div>}
+    {onSubmit ? <form onChange={() => setTyped(true)} onSubmit={(e) => { e.preventDefault(); onSubmit(); }} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); } }}>{body}</form> : <div className="form">{body}</div>}
   </dialog>;
 }
 export function Row({ label, children, hint, error }: { label: string; children: ReactNode; hint?: string; error?: string | null }) {
@@ -188,7 +188,7 @@ export function Picker({ value, options, onChange, placeholder, canCreate, autoF
         if (!open) return;
         if (e.key === 'ArrowDown') { e.preventDefault(); setAt((x) => Math.min(total - 1, x + 1)); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((x) => Math.max(0, x - 1)); }
-        else if (e.key === 'Enter' && !e.metaKey && total > 0) { e.preventDefault(); choose(Math.min(at, total - 1)); }
+        else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && total > 0) { e.preventDefault(); choose(Math.min(at, total - 1)); }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setText(null); box.current?.blur(); }
       }} />
     {value && !open && 'create' in value && <span className="tag">новое</span>}

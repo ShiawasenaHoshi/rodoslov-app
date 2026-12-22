@@ -1,9 +1,10 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 import type { ElectronApplication, Page } from 'playwright';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { crash, removeDir } from '../helpers/kill.ts';
 import { openAtdb } from '../../src/core/atdb/open.ts';
 import { readGeneryLayer } from '../../src/core/atdb/read-layer.ts';
 import { buildModel } from '../../src/model/model.ts';
@@ -35,7 +36,7 @@ beforeAll(async () => {
   w.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   await w.locator('.shell').waitFor();
 }, 60000);
-afterAll(() => { app.process().kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+afterAll(() => { crash(app.process().pid!); removeDir(dir); });
 
 test('reports: PDF, HTML, CSV', async () => {
   await section('Отчёты');

@@ -1,7 +1,21 @@
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { moveSync } from '../../core/platform.ts';
 
 export interface ServerEntry { command: string; args: string[]; env: Record<string, string> }
+
+/**
+ * Where Claude Desktop keeps its config. On Windows the packaged version sees its own copy of AppData, and nothing
+ * tells which version is in use, so both places count.
+ */
+export function claudeConfigs(home: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
+  const name = 'claude_desktop_config.json';
+  if (platform !== 'win32') return [join(home, 'Library/Application Support/Claude', name)];
+  const packages = join(env.LOCALAPPDATA ?? join(home, 'AppData/Local'), 'Packages');
+  const packaged = (existsSync(packages) ? readdirSync(packages) : []).filter((p) => /^(Anthropic\.)?Claude_/i.test(p)).map((p) => join(packages, p, 'LocalCache/Roaming/Claude', name));
+  const plain = join(env.APPDATA ?? join(home, 'AppData/Roaming'), 'Claude', name);
+  return packaged.length > 0 && !existsSync(dirname(plain)) ? packaged : [plain, ...packaged];
+}
 
 /** Adds our server to Claude Desktop's config and leaves everything else in it as it was. */
 export function addToClaude(path: string, entry: ServerEntry): void {
@@ -18,5 +32,5 @@ export function addToClaude(path: string, entry: ServerEntry): void {
   const servers = typeof config.mcpServers === 'object' && config.mcpServers !== null ? config.mcpServers : {};
   const tmp = `${file}.rodoslov-tmp`;
   writeFileSync(tmp, `${JSON.stringify({ ...config, mcpServers: { ...servers, rodoslov: entry } }, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  moveSync(tmp, file);
 }

@@ -291,10 +291,10 @@ function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undef
   return out.join('');
 }
 
-/** What a closed branch promises: «+3 ребёнка», «+ родители». */
+/** What a closed branch promises: «+3 ребёнка», «+ родители»; «ещё 2 ребёнка» when one of them is drawn already. */
 export function branchLabel(b: TreeBranch): string {
   if (b.what === 'parents') return b.near > 1 ? '+ родители' : '+ родитель';
-  return `+${b.near} ${b.what === 'children' ? plural(b.near, 'ребёнок', 'ребёнка', 'детей') : plural(b.near, 'брат или сестра', 'брата и сестры', 'братьев и сестёр')}`;
+  return `${b.what === 'children' ? '+' : 'ещё '}${b.near} ${plural(b.near, 'ребёнок', 'ребёнка', 'детей')}`;
 }
 
 export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, photos?: ReadonlyMap<number, string>, measure: Measure = measureFor(style)): string {
@@ -334,7 +334,7 @@ export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, ph
     if (!b?.collapsed || b.hidden === 0) continue;
     const back = layout.direction === 'up' || layout.direction === 'left';
     const start = up !== back;
-    out.push(flat ? badge(start ? n.x : n.x + n.w, n.y + n.h / 2, `+${b.hidden}`) : badge(n.x + n.w / 2, start ? n.y : n.y + n.h, branchLabel(b)));
+    out.push(flat ? badge(start ? n.x : n.x + n.w, n.y + n.h / 2, `+${b.hidden}`) : badge(n.x + n.w / 2, start ? n.y - 8 : n.y + n.h + 8, branchLabel(b)));
   }
   out.push('</svg>');
   return out.join('\n');

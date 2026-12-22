@@ -2,9 +2,10 @@
 // Table and column names, the codes of built-in types, roles and fields are what the format consists of; both programs
 // must agree on them. Run: node scripts/make-empty-atdb.ts [out]
 import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const out = process.argv[2] ?? new URL('../assets/empty.atdb', import.meta.url).pathname;
+const out = process.argv[2] ?? join(import.meta.dirname, '../assets/empty.atdb');
 
 const ID = 'id INTEGER PRIMARY KEY';
 const ref = (col: string, table: string, extra = ' NOT NULL'): string =>

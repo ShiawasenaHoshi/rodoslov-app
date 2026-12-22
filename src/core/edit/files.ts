@@ -1,21 +1,19 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, existsSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
 import { openAtdb } from '../atdb/open.ts';
 import { readGeneryLayer } from '../atdb/read-layer.ts';
 import type { GeneryLayer } from '../atdb/genery-layer.ts';
+import { diskName, move, toStored } from '../platform.ts';
 import { ProjectError } from '../project/errors.ts';
 import { foreignLockHolder } from '../atdb/genery-lock.ts';
 import { lockedCopy, fkViolations, sameFile, verify } from '../workspace/export.ts';
 import { history, redo, undo } from '../workspace/workspace.ts';
 import type { OpRecord, Workspace } from '../workspace/workspace.ts';
 import { sidecarFor } from '../workspace/session.ts';
-
-const run = promisify(execFile);
+import { pack, unpack } from './zip.ts';
 
 /** Genery keeps attached files in `<name>.files/` next to `<name>.atdb`. */
 export function filesDirFor(atdb: string): string {
@@ -26,7 +24,7 @@ export function filesDirFor(atdb: string): string {
 /** Absolute path of a document, or null when its stored path would leave the files folder. */
 export function documentPath(atdb: string, stored: string): string | null {
   const dir = filesDirFor(atdb);
-  const p = resolve(dir, stored.replaceAll('\\', '/'));
+  const p = resolve(dir, diskName(stored.replaceAll('\\', '/')));
   return p.startsWith(dir + sep) ? p : null;
 }
 
@@ -46,7 +44,7 @@ export async function importDocumentFile(atdb: string, source: string, subfolder
     if (p && s && s.isFile() && s.size === size && await hashOf(p) === (hash ??= await hashOf(source))) return stored;
   }
   const clean = subfolder.split(/[\\/]/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
-  if (resolve(source).startsWith(dir + sep) && clean === '') return resolve(source).slice(dir.length + 1);
+  if (resolve(source).startsWith(dir + sep) && clean === '') return toStored(resolve(source).slice(dir.length + 1));
   const target = join(dir, clean);
   await mkdir(target, { recursive: true });
   const ext = extname(source);
@@ -67,7 +65,7 @@ export async function listSubfolders(atdb: string): Promise<string[]> {
   const dir = filesDirFor(atdb);
   if (!existsSync(dir)) return [];
   const all = await readdir(dir, { recursive: true, withFileTypes: true });
-  return all.filter((e) => e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(dir.length + 1)).sort();
+  return all.filter((e) => e.isDirectory()).map((e) => toStored(join(e.parentPath, e.name).slice(dir.length + 1))).sort();
 }
 
 export interface Snapshot {
@@ -154,10 +152,10 @@ export async function saveCopyAs(ws: Workspace, currentFile: string, target: str
       if (opts.prepare) await copyNamedFiles(tmp, currentFile, tmpFiles);
       else if (existsSync(from)) await cp(from, tmpFiles, { recursive: true, mode: constants.COPYFILE_FICLONE });
       await setAside(dir);
-      if (existsSync(tmpFiles)) await rename(tmpFiles, dir);
+      if (existsSync(tmpFiles)) await move(tmpFiles, dir);
     }
     await setAsideSidecar(to);
-    await rename(tmp, to);
+    await move(tmp, to);
   } finally {
     await rm(tmp, { force: true });
     await rm(tmpFiles, { recursive: true, force: true });
@@ -184,7 +182,7 @@ async function copyNamedFiles(db: string, atdb: string, dir: string): Promise<vo
 
 /** Renames a file or folder out of the way; nothing is deleted. */
 async function setAside(path: string, now = new Date()): Promise<void> {
-  if (existsSync(path)) await rename(path, `${path}.old-${now.toISOString().replaceAll(':', '-')}`);
+  if (existsSync(path)) await move(path, `${path}.old-${now.toISOString().replaceAll(':', '-')}`);
 }
 
 /** Before a new tree takes the name of an old one: the old file, its scans and its sidecar step aside together. */
@@ -201,34 +199,18 @@ export async function setAsideSidecar(file: string, now = new Date()): Promise<v
   await setAside(sidecarFor(file), now);
 }
 
-/** Zip with the .atdb and its files folder, as Genery's «Создать архив». Uses macOS ditto; scans are compressed already. */
+/** Zip with the .atdb and its files folder, as Genery's «Создать архив». */
 export async function createArchive(atdb: string, zip: string): Promise<void> {
-  const tmp = await mkdtemp(join(dirname(resolve(zip)), '.rodoslov-zip-'));
+  const tmp = join(dirname(resolve(zip)), `.${basename(zip)}.rodoslov-${process.pid}`);
+  const root = basename(atdb, extname(atdb));
+  const files = filesDirFor(atdb);
   try {
-    const root = join(tmp, basename(atdb, extname(atdb)));
-    await mkdir(root);
-    await copyFile(atdb, join(root, basename(atdb)));
-    const files = filesDirFor(atdb);
-    // scans may be links to another disk: the archive takes what they lead to, a dead link has nothing to take
-    if (existsSync(files)) await cp(files, join(root, basename(files)), { recursive: true, dereference: true, filter: (src) => existsSync(src) });
-    const out = join(tmp, 'out.zip');
-    await run('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--zlibCompressionLevel', '0', root, out]);
-    await rename(out, zip);
+    await rm(tmp, { force: true });
+    await pack(tmp, [{ path: atdb, name: `${root}/${basename(atdb)}` }, { path: files, name: `${root}/${basename(files)}` }]);
+    await move(tmp, zip);
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { force: true });
   }
-}
-
-/** Files under a folder. Links are deleted: an archive from someone else must not lead outside its folder. */
-async function plainFiles(dir: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isSymbolicLink()) await rm(p);
-    else if (e.isDirectory()) out.push(...(await plainFiles(p)));
-    else out.push(p);
-  }
-  return out;
 }
 
 /** Unpacks an archive into a new folder and returns the .atdb inside it. */
@@ -236,18 +218,23 @@ export async function restoreArchive(zip: string, intoDir: string): Promise<stri
   let target = join(intoDir, basename(zip, extname(zip)));
   for (let n = 2; existsSync(target); n++) target = join(intoDir, `${basename(zip, extname(zip))} (${n})`);
   await mkdir(target);
-  await run('/usr/bin/ditto', ['-x', '-k', zip, target]);
-  const found = (await plainFiles(target)).map((f) => f.slice(target.length + 1)).filter((f) => f.endsWith('.atdb') && !f.startsWith('__MACOSX'))
+  await unpack(zip, target);
+  const found = (await filesUnder(target)).filter((f) => f.toLowerCase().endsWith('.atdb'))
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
   if (!found) throw new ProjectError('no .atdb file in the archive');
   return join(target, found);
+}
+
+/** Everything under a folder but folders, by paths with "/". */
+async function filesUnder(dir: string): Promise<string[]> {
+  return (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => !e.isDirectory()).map((e) => toStored(join(e.parentPath, e.name).slice(dir.length + 1)));
 }
 
 /** Stored paths of everything in the files folder. */
 export async function listFiles(atdb: string): Promise<string[]> {
   const dir = filesDirFor(atdb);
   if (!existsSync(dir)) return [];
-  return (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => !e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(dir.length + 1));
+  return filesUnder(dir);
 }
 
 export interface UndoState { undo: OpRecord | null; redo: OpRecord | null; ops: OpRecord[] }

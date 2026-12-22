@@ -12,7 +12,7 @@ import type { TreeDirection, TreeKind, TreeLayout, TreeOptions } from '../../src
 import { DEFAULT_STYLE, STYLE_PRESETS, approxMeasure, argbToHex, branchLabel, fitLines, linkPaths, nodeLines, pageTiles, renderTreeSvg } from '../../src/model/tree-svg.ts';
 import { sampleTree, makeTempDir, privateTree } from '../helpers/fixtures.ts';
 
-const EMPTY = new URL('../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../assets/empty.atdb');
 const KINDS: TreeKind[] = ['direct', 'directSiblings', 'ancestors', 'descendants', 'blood', 'all', 'maleLine', 'femaleLine'];
 const DIRECTIONS: TreeDirection[] = ['down', 'up', 'right', 'left'];
 
@@ -203,7 +203,7 @@ describe('layoutTree', () => {
       const label = (n: string, side: 'up' | 'down') => { const b = at(f, l, n)[side]; return b?.collapsed ? `${branchLabel(b)} (${b.hidden})` : null; };
       // the wives' parents open just like the husbands'
       expect([label('wife', 'up'), label('k1w', 'up')]).toEqual(['+ родители (2)', '+ родители (2)']);
-      expect([label('gf', 'down') ?? label('gm', 'down'), label('dad', 'down') ?? label('mum', 'down')]).toEqual(['+2 брата и сестры (3)', '+1 брат или сестра (1)']);
+      expect([label('gf', 'down') ?? label('gm', 'down'), label('dad', 'down') ?? label('mum', 'down')]).toEqual(['ещё 2 ребёнка (3)', 'ещё 1 ребёнок (1)']);
       expect(label('root', 'down')).toBeNull();
       expect(l.nodes.every((n) => !n.aside)).toBe(true);
     });

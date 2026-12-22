@@ -1,0 +1,33 @@
+name: Windows
+on:
+  push: { branches: [main, 'ci/**'] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Interface tests
+        if: ${{ !cancelled() }}
+        run: npm run test:ui
+      - name: Installer
+        if: ${{ !cancelled() }}
+        run: npm run dist:win
+      - name: Install and run
+        if: ${{ !cancelled() }}
+        run: node scripts/smoke-win.mjs
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: windows
+          path: |
+            release/*.exe
+            smoke/

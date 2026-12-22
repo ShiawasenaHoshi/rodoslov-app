@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { dirname, join } from 'node:path';
 import { applyEdits } from '../../../src/core/edit/apply-edits.ts';
 import { createEmptyFile, filesDirFor, makeRoomFor, readSnapshot, restoreArchive, saveCopyAs } from '../../../src/core/edit/files.ts';
+import { pack } from '../../../src/core/edit/zip.ts';
 import { addFromFile, saveFiltered } from '../../../src/core/edit/transfer.ts';
 import { verify } from '../../../src/core/workspace/export.ts';
 import { closeFile, openFile, saveFile } from '../../../src/core/workspace/session.ts';
@@ -19,7 +20,7 @@ import { sampleTree, makeTempDir } from '../../helpers/fixtures.ts';
 import { rows } from '../workspace/ops-helpers.ts';
 
 /** What the independent review of the app found; each test failed before its fix. */
-const EMPTY = new URL('../../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../../assets/empty.atdb');
 const str = (target: string, field: number, text: string): Edit => ({ op: 'set', target, field, value: { kind: 'str', text } });
 const count = (ws: Workspace, table: string): number => (rows(ws, `SELECT COUNT(*) AS n FROM ${table}`) as { n: number }[])[0]!.n;
 const model = (file: string, ws: Workspace): Model => new Model(readSnapshot(file, ws.workFile).layer);
@@ -245,8 +246,9 @@ describe('second review', () => {
     const root = join(await makeTempDir(), 'x');
     mkdirSync(join(root, 'old'), { recursive: true });
     for (const f of ['old/a.atdb', 'tree.atdb']) copyFileSync(sampleTree(), join(root, f));
-    execFileSync('/usr/bin/ditto', ['-c', '-k', root, `${root}.zip`]);
-    expect((await restoreArchive(`${root}.zip`, await makeTempDir())).endsWith('/x/tree.atdb')).toBe(true);
+    await pack(`${root}.zip`, [{ path: root, name: 'x' }]);
+    const into = await makeTempDir();
+    expect(await restoreArchive(`${root}.zip`, into)).toBe(join(into, 'x', 'x/tree.atdb'));
   });
 
   it('short years: refused, except before Christ and with zeros', () => {
@@ -257,7 +259,7 @@ describe('second review', () => {
 });
 
 describe('files on disk', () => {
-  it('an archive cannot lead outside its folder and a loop of links does not hang', async () => {
+  it.runIf(process.platform === 'darwin')('an archive cannot lead outside its folder and a loop of links does not hang', async () => {
     const dir = await makeTempDir();
     const root = join(dir, 'tree');
     mkdirSync(join(root, 't.files'), { recursive: true });
@@ -278,7 +280,7 @@ describe('files on disk', () => {
     symlinkSync(file, link);
     utimesSync(file, new Date(), new Date(Date.now() + 60_000));
     const o = await openFile(link);
-    expect(o.result.file).toBe(realpathSync(file));
+    expect(o.result.file).toBe(realpathSync.native(file));
     applyEdits(o.ws, { summary: 'x', edits: [{ op: 'create', ref: 'a', table: 'person' }] });
     const was = statSync(file).size;
     await saveFile(link);

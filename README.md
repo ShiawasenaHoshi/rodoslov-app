@@ -1,7 +1,8 @@
 # Родослов
 
-Offline macOS app for family trees. It opens «Древо Жизни 6» (Genery) `.atdb` files, edits them and saves back into the
-same file, so both programs can work on one tree (not at the same time: they respect each other's `.~lock`).
+Offline app for family trees, for macOS and Windows. It opens `.atdb` files, edits them and saves back into the
+same file, so another program for this format can work on the same tree (not at the same time: Rodoslov respects its
+`.~lock`).
 No network, no accounts.
 
 What is inside: people, events, places, documents with frames on scans, sources, clans, tasks; tree and fan charts with
@@ -16,18 +17,21 @@ Settings → Помощник, see [docs/design/assistant.md](docs/design/assist
     npm install
     npm run app          # build and start; a file path may follow: npm run app -- tree.atdb
     npm run dist         # release/mac-arm64/Родослов.app and a .dmg (ad hoc signature, for this Mac)
+    npm run dist:win     # on Windows: release/Rodoslov-Setup-<version>-x64.exe, installs for the current user
     npm test             # core and model
     npm run test:ui      # drives the real window with Playwright
     npm run typecheck
 
-Needs macOS on Apple silicon and Node 24 or newer. The build is not notarized by Apple: on another Mac the first start has
-to be allowed in System Settings → Privacy & Security.
+Needs Node 24 or newer and macOS on Apple silicon or 64-bit Windows 10/11. The builds are not signed with a paid
+certificate: on another Mac the first start has to be allowed in System Settings → Privacy & Security, on Windows
+SmartScreen asks once («Подробнее» → «Выполнить в любом случае»). `.github/workflows/windows.yml` runs the tests on
+Windows, builds the installer, installs it and tries the installed app.
 
 ## Tests
 
 Tests on files made by Genery itself look for them in `tests/fixtures/genery/`, which is not in the repo: those files are
 not ours to publish. Without the folder these tests are left out and the rest run. `Pushkin.atdb`, the sample tree
-that comes with «Древо Жизни 6» (in the app bundle: `Contents/Resources/Assets/sample/`), brings most of them back; `edit*.atdb`
+that comes with their program (in the app bundle: `Contents/Resources/Assets/sample/`), brings most of them back; `edit*.atdb`
 and `pushkin-date-display.json` were made by hand in its window.
 
 `RODOSLOV_PRIVATE_TREE=/path/to/tree.atdb` adds checks on a tree of your own (on a copy, only counts are printed);

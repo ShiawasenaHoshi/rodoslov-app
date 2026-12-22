@@ -5,10 +5,11 @@ import type { Server } from 'node:net';
 export interface Answer { ok: boolean; text: string }
 const MAX_REQUEST = 1_000_000;
 
-/** One line of JSON in, one line out, then the caller hangs up. The socket file is open to its owner only. */
+/** One line of JSON in, one line out, then the caller hangs up. The socket file is open to its owner only; a Windows pipe lets others read at most, and without writing there is nothing to read. */
 export function listenForAssistant(path: string, handle: (tool: string, args: unknown) => Promise<Answer>): Server {
   // the app is a single instance, so a socket left here is from a crash
-  rmSync(path, { force: true });
+  const pipe = process.platform === 'win32';
+  if (!pipe) rmSync(path, { force: true });
   const server = createServer((s) => {
     let got = '';
     let taken = false;
@@ -29,6 +30,7 @@ export function listenForAssistant(path: string, handle: (tool: string, args: un
     });
   });
   server.on('error', (e) => console.error('assistant socket:', e.message));
+  if (pipe) { server.listen(path); return server; }
   const mask = process.umask(0o177);
   try { server.listen(path, () => { try { chmodSync(path, 0o600); } catch { /* already closed */ } }); } finally { process.umask(mask); }
   return server;

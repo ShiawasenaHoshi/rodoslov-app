@@ -3,8 +3,9 @@
 The built app contains:
 
 - **React, React DOM, Scheduler**: MIT, text below.
+- **yazl, yauzl, pend** (Josh Wolfe, Andrew Kelley) and **buffer-crc32** (Brian J. Brennan): MIT, text below.
 - **Electron** with Chromium, Node.js and FFmpeg: their licences are inside the app, in `Contents/Resources/`
-  (`LICENSE.electron.txt`, `LICENSES.chromium.html`).
+  on a Mac and next to `Rodoslov.exe` on Windows (`LICENSE.electron.txt`, `LICENSES.chromium.html`).
 
 Everything else in `package.json` is a build or test tool and is not part of the app.
 

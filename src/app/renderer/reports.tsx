@@ -7,6 +7,7 @@ import { personSheets, rosterHtml, tableCsv, tableHtml } from '../../model/repor
 import { buildRoster } from '../../model/roster.ts';
 import type { PageSize } from '../bridge.ts';
 import { bridge, docUrl } from '../bridge-client.ts';
+import { fileName } from './os.ts';
 import { useOptions } from './cards.tsx';
 import { FilterButton } from './filters-ui.tsx';
 import { isImage } from './inspector.tsx';
@@ -55,7 +56,7 @@ export function ReportsSection() {
     return rosterHtml(buildRoster(m, person, { direction: kind === 'up' ? 'up' : 'down', numbering: kind === 'up' ? 'sosa' : numbering, ...(gens ? { generations: gens } : {}), includeSpouses: o.spouses, includeNotes: o.notes, includeSources: o.sources, ...(filtered ? { persons: filtered } : {}) }));
   }, [m, kind, person, numbering, gens, o, filtered, table, everyone]); // eslint-disable-line
   const name = kind === 'list' ? 'Список людей' : `${kind === 'sheets' ? 'Личный лист' : kind === 'up' ? 'Роспись предков' : 'Роспись потомков'}${person !== null && !(kind === 'sheets' && everyone) ? ` ${m.fullName(person)}` : ''}`;
-  const out = (fn: () => Promise<string | null>) => void attempt(fn).then((f) => { if (f) toast(`Сохранено: ${f.split('/').at(-1)}`); });
+  const out = (fn: () => Promise<string | null>) => void attempt(fn).then((f) => { if (f) toast(`Сохранено: ${fileName(f)}`); });
   return <main className="section"><Toolbar title="Отчёты">
     <FilterButton />
     <Btn icon="print" disabled={!html} onClick={() => void attempt(() => bridge.print(html!, PAPER.A4!))}>Печать…</Btn>
@@ -80,7 +81,7 @@ export function GedcomExportDialog({ onClose }: { onClose: () => void }) {
   const [conf, setConf] = useState(10);
   const save = async () => {
     const f = await attempt(async () => bridge.exportText(doc.name, 'ged', exportGedcom(m, { includeLiving: living, mainPhotosOnly: photos, julianToGregorian: julian, maxConf: conf, dbGuid: doc.dbGuid, filesDir: `${doc.name}.files`, ...(only && filtered ? { persons: filtered } : {}) })));
-    if (f) { toast(`Сохранено: ${f.split('/').at(-1)}`); onClose(); }
+    if (f) { toast(`Сохранено: ${fileName(f)}`); onClose(); }
   };
   return <Dialog title="Экспорт GEDCOM" onClose={onClose} onSubmit={() => void save()} footer={<><span className="grow" /><Btn onClick={onClose}>Отмена</Btn><Btn kind="primary" type="submit">Сохранить…</Btn></>}>
     <p className="muted">GEDCOM понимают почти все программы и сайты о родословных. Полная копия со всеми полями — это файл .atdb.</p>

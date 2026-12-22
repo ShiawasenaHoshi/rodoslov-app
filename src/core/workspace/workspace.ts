@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, rename, rm } from 'node:fs/promises';
+import { chmod, copyFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyChangeset, ApplyConflictError } from '../journal/apply.ts';
@@ -9,6 +9,7 @@ import type { Changeset } from '../journal/changeset.ts';
 import { sha256File } from '../hash.ts';
 import { createProjectFromAtdb, openProject } from '../project/project.ts';
 import type { Project } from '../project/project.ts';
+import { move } from '../platform.ts';
 import { WorkspaceError } from './errors.ts';
 import { resolveOrderCollisions } from './order-collisions.ts';
 import {
@@ -74,7 +75,7 @@ async function attach(project: Project): Promise<Workspace> {
       try {
         await copyFile(project.baseFile, tmp);
         await chmod(tmp, 0o644);
-        await rename(tmp, workFile);
+        await move(tmp, workFile);
       } catch (e) {
         await rm(tmp, { force: true });
         throw e;

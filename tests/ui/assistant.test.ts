@@ -1,18 +1,20 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { _electron } from 'playwright';
 import type { ElectronApplication, Page } from 'playwright';
+import { crash, removeDir } from '../helpers/kill.ts';
+import { socketFor } from '../../src/assistant/socket-path.ts';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
 // The whole way: MCP client → stdio server → socket → the window.
 const REPO = resolve(import.meta.dirname, '../..');
 const dir = mkdtempSync(join(tmpdir(), 'rds-'));
 const file = join(dir, 'Pushkin.atdb');
-const socket = join(dir, 'user/assistant.sock');
+const socket = socketFor(join(dir, 'user'));
 let app: ElectronApplication;
 let w: Page;
 let server: ChildProcess;
@@ -36,7 +38,7 @@ beforeAll(async () => {
   server = spawn(process.execPath, [join(REPO, 'dist-app/mcp/server.cjs')], { env: { ...process.env, RODOSLOV_SOCKET: socket }, stdio: ['pipe', 'pipe', 'inherit'] });
   createInterface({ input: server.stdout! }).on('line', (l) => { const m = JSON.parse(l) as { id: number; result?: any; error?: any }; waiting.get(m.id)?.(m); });
 }, 60000);
-afterAll(() => { server.kill(); app.process().kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+afterAll(() => { server.kill(); crash(app.process().pid!); removeDir(dir); });
 
 test('off by default, then reads, then edits in front of the user', async () => {
   expect((await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'rodoslov' } });

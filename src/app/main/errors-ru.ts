@@ -20,7 +20,7 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/bad frame/, 'Рамка слишком мала.'],
   [/built-in types/, 'Встроенные типы, роли и поля удалить нельзя.'],
   [/no \.atdb file in the archive/, 'В архиве нет файла .atdb.'],
-  [/not a database|not a Genery|schema/i, 'Это не файл «Древа Жизни» или его версия не поддерживается.'],
+  [/not a database|not a Genery|schema/i, 'Это не файл .atdb или его версия не поддерживается.'],
 ];
 export function errorRu(e: unknown): string {
   const text = e instanceof Error ? e.message : String(e);

@@ -9,7 +9,19 @@ mac:
   # personal use on this Mac: signed ad hoc, not notarized
   identity: '-'
   hardenedRuntime: false
-electronLanguages: [ru, en]
-fileAssociations:
-  # Genery stays the default program for its files
-  - { ext: atdb, name: Файл древа, role: Editor, rank: Alternate }
+  fileAssociations:
+    # Genery stays the default program for its files
+    - { ext: atdb, name: Файл древа, role: Editor, rank: Alternate }
+win:
+  icon: build/icon.png
+  executableName: Rodoslov
+  target: [{ target: nsis, arch: [x64] }]
+nsis:
+  # for the current user, no administrator needed; the file type is in build/installer.nsh
+  oneClick: true
+  perMachine: false
+  artifactName: Rodoslov-Setup-${version}-${arch}.${ext}
+  shortcutName: Родослов
+  installerLanguages: [ru_RU]
+  language: '1049'
+electronLanguages: [ru, en-US, en]

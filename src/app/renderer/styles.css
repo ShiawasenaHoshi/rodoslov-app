@@ -64,3 +64,5 @@ dialog>form,dialog>.form{display:flex;flex-direction:column;flex:1;min-width:0;m
 .zoomer{position:absolute;left:12px;bottom:12px;display:flex;gap:4px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:4px}.zoomer>button:not(.btn){width:48px;text-align:center}
 .sheets{height:210px;margin:12px auto 0;display:grid;place-items:center;max-width:100%}.sheets svg{width:100%;height:210px}.sheets rect{fill:var(--muted);opacity:.5}.sheets .cut{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke;opacity:1}
 dialog:focus{outline:0}
+/* outside macOS the window has its own title bar */
+[data-os=other] .drag{height:10px}[data-os=other] :is(.drag,.toolbar){-webkit-app-region:no-drag}

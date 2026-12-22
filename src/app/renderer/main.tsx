@@ -1,9 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { bridge } from '../bridge-client.ts';
 import { App } from './app.tsx';
+import { isMac } from './os.ts';
 import { AppProvider } from './store.tsx';
 import './styles.css';
 
+document.documentElement.dataset.os = isMac ? 'mac' : 'other';
 const info = await bridge.info();
 let initial = null;
 let problem: string | null = null;

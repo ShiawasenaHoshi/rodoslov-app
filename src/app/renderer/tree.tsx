@@ -9,6 +9,7 @@ import type { AdoptedMode, TreeBranch, TreeDirection, TreeKind, TreeLayout, Tree
 import { branchLabel, pageTiles, renderChartSvg, renderTreeSvg, STYLE_PRESETS } from '../../model/tree-svg.ts';
 import type { NodeField, NodeFieldName, TreeStyle } from '../../model/tree-svg.ts';
 import { bridge, docUrl } from '../bridge-client.ts';
+import { fileName } from './os.ts';
 import { useOptions } from './cards.tsx';
 import { FilterButton } from './filters-ui.tsx';
 import { isImage, useObjectMenu, useRelativeMenu } from './inspector.tsx';
@@ -258,11 +259,11 @@ export function TreeSection() {
     if (!b || n.person === null || (b.collapsed ? b.hidden === 0 && !collapsed.has(b.branch) : n.person !== selected && !collapsed.has(b.branch))) return null;
     const start = isUp !== back;
     const [x, y] = flat ? [start ? n.x : n.x + n.w, n.y + n.h / 2] : [n.x + n.w / 2, start ? n.y : n.y + n.h];
-    return <button key={b.branch} className={`branch ${b.collapsed ? 'closed' : ''}`} style={{ left: x, top: y }} title={b.collapsed ? `Показать ветвь: ${b.hidden} чел.` : isUp ? 'Свернуть предков' : 'Свернуть ветвь'} onClick={() => toggle(n, b)}>{!b.collapsed ? '−' : flat ? `+${b.hidden}` : branchLabel(b)}</button>;
+    return <button key={b.branch} className={`branch ${b.collapsed ? 'closed' : ''}`} style={{ left: x, top: y, ...(!flat ? { transform: `translate(-50%, ${start ? '-100%' : '0'})` } : {}) }} title={b.collapsed ? `Показать ветвь: ${b.hidden} чел.` : isUp ? 'Свернуть предков' : 'Свернуть ветвь'} onClick={() => toggle(n, b)}>{!b.collapsed ? '−' : flat ? `+${b.hidden}` : branchLabel(b)}</button>;
   };
   const node = layout?.nodes.find((n) => n.person === selected && !n.duplicateOf);
   const name = `Древо ${root === null ? '' : m.fullName(root)}`.trim();
-  const out = (fn: () => Promise<string | null>) => void attempt(fn).then((f) => { if (f) toast(`Сохранено: ${f.split('/').at(-1)}`); });
+  const out = (fn: () => Promise<string | null>) => void attempt(fn).then((f) => { if (f) toast(`Сохранено: ${fileName(f)}`); });
   // files go to other people: never in the dark colours of this screen
   const forFile = () => (c.preset === 'auto' && dark ? (layout ? renderTreeSvg(m, layout, styled(autoPreset(false)), photos) : renderChartSvg(m, chart!, styled(autoPreset(false)))) : svg);
 
@@ -330,7 +331,7 @@ function PrintDialog({ name, svg, w, h, nodes, onClose }: { name: string; svg: s
     return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:${pw}mm ${ph}mm;margin:0}body{margin:0;font-family:sans-serif}.p{position:relative;width:${pw}mm;height:${ph - 0.3}mm;overflow:hidden;break-after:page;box-sizing:border-box;padding:${margin}mm}.p:last-child{break-after:auto}.t{height:${head}mm;font-size:12pt;display:flex;justify-content:space-between}.t small{font-size:8pt;color:#666}</style></head><body><svg width="0" height="0" style="position:absolute"><defs><g id="tree" font-family="${font}">${body}</g></defs></svg>${tiles.map((t, i) => `<div class="p">${head ? `<div class="t"><span>${i === 0 ? esc(title) : ''}</span>${tiles.length > 1 ? `<small>ряд ${t.row + 1}, лист ${t.col + 1}</small>` : ''}</div>` : ''}<svg width="${t.w * k}mm" height="${t.h * k}mm" viewBox="${t.x - PAD} ${t.y - PAD} ${t.w} ${t.h}"><use href="#tree"/></svg></div>`).join('')}</body></html>`;
   };
   const page = { width: p.width, height: p.height, landscape: land };
-  return <Dialog title="Печать древа" onClose={onClose} footer={<><span className="muted">Листов: {tiles.length}</span><span className="grow" /><Btn icon="save" onClick={() => void attempt(() => bridge.exportPdf(name, html(), page)).then((f) => { if (f) { toast(`Сохранено: ${f.split('/').at(-1)}`); onClose(); } })}>Сохранить PDF…</Btn><Btn kind="primary" icon="print" onClick={() => void attempt(() => bridge.print(html(), page))}>Печать…</Btn></>}>
+  return <Dialog title="Печать древа" onClose={onClose} footer={<><span className="muted">Листов: {tiles.length}</span><span className="grow" /><Btn icon="save" onClick={() => void attempt(() => bridge.exportPdf(name, html(), page)).then((f) => { if (f) { toast(`Сохранено: ${fileName(f)}`); onClose(); } })}>Сохранить PDF…</Btn><Btn kind="primary" icon="print" onClick={() => void attempt(() => bridge.print(html(), page))}>Печать…</Btn></>}>
     <Row label="Заголовок"><Text value={title} onChange={setTitle} /></Row>
     <Row label="Бумага"><div className="inline"><Select label="Бумага" value={paper} options={Object.keys(PAPER).map((x) => [x, x] as const)} onChange={setPaper} /><Segmented label="Ориентация" value={land ? 'l' : 'p'} options={[['p', 'Книжная'], ['l', 'Альбомная']]} onChange={(x) => setLand(x === 'l')} /></div></Row>
     <Row label="Размер" {...(mode === 'one' && k < MM * 0.45 ? { hint: 'Текст будет очень мелким: возьмите бумагу больше или несколько листов.' } : {})}><Segmented label="Размер" value={mode} options={[['one', 'На один лист'], ['many', 'На несколько листов']]} onChange={setMode} /></Row>

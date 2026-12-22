@@ -14,7 +14,7 @@ import { dumpDatabase } from '../../helpers/db-dump.ts';
 import { sampleTree, makeTempDir } from '../../helpers/fixtures.ts';
 import { rows, setup, year } from '../workspace/ops-helpers.ts';
 
-const EMPTY = new URL('../../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../../assets/empty.atdb');
 
 async function empty(): Promise<{ ws: Workspace; file: string }> {
   const file = join(await makeTempDir(), 'new.atdb');

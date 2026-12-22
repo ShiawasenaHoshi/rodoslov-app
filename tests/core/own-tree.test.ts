@@ -14,7 +14,7 @@ import { buildModel } from '../../src/model/model.ts';
 import type { Model } from '../../src/model/model.ts';
 import { makeTempDir } from '../helpers/fixtures.ts';
 
-const EMPTY = new URL('../../assets/empty.atdb', import.meta.url).pathname;
+const EMPTY = join(import.meta.dirname, '../../assets/empty.atdb');
 const text = (target: string, field: number, value: string): Edit => ({ op: 'set', target, field, value: { kind: 'str', text: value } });
 const read = (file: string): Model => buildModel(readSnapshot(file, file).layer);
 
