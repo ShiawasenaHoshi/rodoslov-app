@@ -1,0 +1,11 @@
+node_modules/
+*.rodoslov/
+.DS_Store
+dist-app/
+release/
+
+# files made by Genery, for local tests only
+tests/fixtures/genery/
+
+# databases belong to tests/fixtures and assets only
+/*.atdb

@@ -1,0 +1,35 @@
+import { chmodSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import type { Server } from 'node:net';
+
+export interface Answer { ok: boolean; text: string }
+const MAX_REQUEST = 1_000_000;
+
+/** One line of JSON in, one line out, then the caller hangs up. The socket file is open to its owner only. */
+export function listenForAssistant(path: string, handle: (tool: string, args: unknown) => Promise<Answer>): Server {
+  // the app is a single instance, so a socket left here is from a crash
+  rmSync(path, { force: true });
+  const server = createServer((s) => {
+    let got = '';
+    let taken = false;
+    s.setEncoding('utf8');
+    s.on('error', () => s.destroy());
+    s.on('data', (d: string) => {
+      if (taken) return;
+      got += d;
+      if (got.length > MAX_REQUEST) { s.destroy(); return; }
+      const end = got.indexOf('\n');
+      if (end < 0) return;
+      taken = true;
+      const reply = (a: Answer): void => { if (!s.destroyed) s.end(`${JSON.stringify(a)}\n`); };
+      try {
+        const { tool, args } = JSON.parse(got.slice(0, end)) as { tool: unknown; args: unknown };
+        void handle(String(tool), args).then(reply);
+      } catch { reply({ ok: false, text: 'Непонятный запрос.' }); }
+    });
+  });
+  server.on('error', (e) => console.error('assistant socket:', e.message));
+  const mask = process.umask(0o177);
+  try { server.listen(path, () => { try { chmodSync(path, 0o600); } catch { /* already closed */ } }); } finally { process.umask(mask); }
+  return server;
+}

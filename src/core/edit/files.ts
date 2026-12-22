@@ -1,0 +1,285 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, existsSync } from 'node:fs';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import { openAtdb } from '../atdb/open.ts';
+import { readGeneryLayer } from '../atdb/read-layer.ts';
+import type { GeneryLayer } from '../atdb/genery-layer.ts';
+import { ProjectError } from '../project/errors.ts';
+import { foreignLockHolder } from '../atdb/genery-lock.ts';
+import { lockedCopy, fkViolations, sameFile, verify } from '../workspace/export.ts';
+import { history, redo, undo } from '../workspace/workspace.ts';
+import type { OpRecord, Workspace } from '../workspace/workspace.ts';
+import { sidecarFor } from '../workspace/session.ts';
+
+const run = promisify(execFile);
+
+/** Genery keeps attached files in `<name>.files/` next to `<name>.atdb`. */
+export function filesDirFor(atdb: string): string {
+  const p = resolve(atdb);
+  return `${p.slice(0, p.length - extname(p).length)}.files`;
+}
+
+/** Absolute path of a document, or null when its stored path would leave the files folder. */
+export function documentPath(atdb: string, stored: string): string | null {
+  const dir = filesDirFor(atdb);
+  const p = resolve(dir, stored.replaceAll('\\', '/'));
+  return p.startsWith(dir + sep) ? p : null;
+}
+
+const hashOf = async (f: string): Promise<string> => createHash('sha256').update(await readFile(f)).digest('hex');
+
+/**
+ * Copies a file into the files folder (never overwriting) and returns its stored path.
+ * When one of the `known` documents holds the same bytes, nothing is copied and its path is returned.
+ */
+export async function importDocumentFile(atdb: string, source: string, subfolder = '', known: readonly string[] = []): Promise<string> {
+  const dir = filesDirFor(atdb);
+  const { size } = await stat(source);
+  let hash: string | undefined;
+  for (const stored of known) {
+    const p = documentPath(atdb, stored);
+    const s = p && await stat(p).catch(() => null);
+    if (p && s && s.isFile() && s.size === size && await hashOf(p) === (hash ??= await hashOf(source))) return stored;
+  }
+  const clean = subfolder.split(/[\\/]/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
+  if (resolve(source).startsWith(dir + sep) && clean === '') return resolve(source).slice(dir.length + 1);
+  const target = join(dir, clean);
+  await mkdir(target, { recursive: true });
+  const ext = extname(source);
+  const stem = basename(source, ext);
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? `${stem}${ext}` : `${stem} (${n})${ext}`;
+    try {
+      // COPYFILE_EXCL: fails instead of replacing somebody's scan
+      await copyFile(source, join(target, name), 1);
+      return clean === '' ? name : `${clean}/${name}`;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+}
+
+export async function listSubfolders(atdb: string): Promise<string[]> {
+  const dir = filesDirFor(atdb);
+  if (!existsSync(dir)) return [];
+  const all = await readdir(dir, { recursive: true, withFileTypes: true });
+  return all.filter((e) => e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(dir.length + 1)).sort();
+}
+
+export interface Snapshot {
+  layer: GeneryLayer;
+  global: { guid: string | null };
+  /** Stored paths of documents whose file is missing. */
+  missingFiles: string[];
+  /** Of those, the pictures the database itself keeps a small copy of. */
+  previews: string[];
+}
+
+export function readSnapshot(atdbForFiles: string, dbFile: string): Snapshot {
+  const h = openAtdb(dbFile);
+  try {
+    const layer = readGeneryLayer(h);
+    const g = h.db.prepare('SELECT guid FROM Global LIMIT 1').get() as { guid: string | null } | undefined;
+    const missingFiles = layer.documents.map((d) => d.path).filter((p) => {
+      const abs = documentPath(atdbForFiles, p);
+      return abs === null || !existsSync(abs);
+    });
+    const small = new Set((h.db.prepare('SELECT path FROM Documents WHERE preview IS NOT NULL AND length(preview) > 0').all() as { path: string }[]).map((r) => r.path));
+    return { layer, global: { guid: g?.guid ?? null }, missingFiles, previews: missingFiles.filter((p) => small.has(p)) };
+  } finally {
+    h.close();
+  }
+}
+
+/** Genery's stored miniature of a document or of a framed fragment. */
+/** Small copy of a picture by its stored path. */
+export function previewByPath(dbFile: string, path: string): Uint8Array | null {
+  const h = openAtdb(dbFile);
+  try {
+    return (h.db.prepare('SELECT preview FROM Documents WHERE path = ? AND preview IS NOT NULL').get(path) as { preview: Uint8Array } | undefined)?.preview ?? null;
+  } finally {
+    h.close();
+  }
+}
+
+export function readPreview(dbFile: string, table: 'Documents' | 'DocumentDetails', id: number): Uint8Array | null {
+  const h = openAtdb(dbFile);
+  try {
+    const r = h.db.prepare(`SELECT preview FROM ${table} WHERE id = ?`).get(id) as { preview: Uint8Array | null } | undefined;
+    return r?.preview ?? null;
+  } finally {
+    h.close();
+  }
+}
+
+/** Creates an empty Genery file from the bundled template. */
+export async function createEmptyFile(template: string, file: string): Promise<void> {
+  if (existsSync(file)) throw new ProjectError(`${basename(file)} already exists`);
+  await copyFile(template, file, 1);
+  await chmod(file, 0o644);
+  const db = new DatabaseSync(file);
+  try {
+    db.prepare('UPDATE Global SET guid = ?').run(randomUUID());
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Writes the working copy to another file together with the files folder. An existing target is
+ * replaced only with `replace` (the save dialog already asked). The new file starts without a
+ * sidecar and without the replaced tree's scans: those are set aside. `prepare` edits the copy
+ * before it appears under its name; then only the files its documents name are copied.
+ */
+export async function saveCopyAs(ws: Workspace, currentFile: string, target: string, opts: { replace?: boolean; prepare?: (tmp: string) => void } = {}): Promise<void> {
+  const to = resolve(target);
+  if (await sameFile(to, currentFile)) throw new ProjectError('the target is the open file; use save');
+  if (existsSync(to) && !opts.replace) throw new ProjectError(`${basename(to)} already exists`);
+  const holder = foreignLockHolder(to);
+  if (holder !== null) throw new ProjectError(`${basename(to)} is being edited by "${holder}"`);
+  const tmp = join(dirname(to), `.${basename(to)}.rodoslov-saveas-${process.pid}`);
+  const tmpFiles = `${tmp}.files`;
+  try {
+    await lockedCopy(ws.workFile, tmp);
+    await chmod(tmp, 0o644);
+    opts.prepare?.(tmp);
+    verify(tmp, fkViolations(ws.workFile));
+    const from = filesDirFor(currentFile);
+    const dir = filesDirFor(to);
+    if (!(await sameFile(from, dir))) {
+      if (opts.prepare) await copyNamedFiles(tmp, currentFile, tmpFiles);
+      else if (existsSync(from)) await cp(from, tmpFiles, { recursive: true, mode: constants.COPYFILE_FICLONE });
+      await setAside(dir);
+      if (existsSync(tmpFiles)) await rename(tmpFiles, dir);
+    }
+    await setAsideSidecar(to);
+    await rename(tmp, to);
+  } finally {
+    await rm(tmp, { force: true });
+    await rm(tmpFiles, { recursive: true, force: true });
+  }
+}
+
+/** Copies the files the documents of `db` name from the folder of `atdb` into `dir`. */
+async function copyNamedFiles(db: string, atdb: string, dir: string): Promise<void> {
+  const h = openAtdb(db);
+  let paths: string[];
+  try {
+    paths = (h.db.prepare('SELECT DISTINCT path FROM Documents').all() as { path: string }[]).map((r) => r.path);
+  } finally {
+    h.close();
+  }
+  for (const p of paths) {
+    const from = documentPath(atdb, p);
+    if (!from || !existsSync(from)) continue;
+    const to = join(dir, from.slice(filesDirFor(atdb).length + 1));
+    await mkdir(dirname(to), { recursive: true });
+    await copyFile(from, to, constants.COPYFILE_FICLONE);
+  }
+}
+
+/** Renames a file or folder out of the way; nothing is deleted. */
+async function setAside(path: string, now = new Date()): Promise<void> {
+  if (existsSync(path)) await rename(path, `${path}.old-${now.toISOString().replaceAll(':', '-')}`);
+}
+
+/** Before a new tree takes the name of an old one: the old file, its scans and its sidecar step aside together. */
+export async function makeRoomFor(file: string): Promise<void> {
+  const to = resolve(file);
+  const holder = foreignLockHolder(to);
+  if (holder !== null) throw new ProjectError(`${basename(to)} is being edited by "${holder}"`);
+  const now = new Date();
+  for (const p of [filesDirFor(to), sidecarFor(to), to]) await setAside(p, now);
+}
+
+/** Drops unsaved edits: the sidecar is renamed, not deleted, so nothing is lost for good. */
+export async function setAsideSidecar(file: string, now = new Date()): Promise<void> {
+  await setAside(sidecarFor(file), now);
+}
+
+/** Zip with the .atdb and its files folder, as Genery's «Создать архив». Uses macOS ditto; scans are compressed already. */
+export async function createArchive(atdb: string, zip: string): Promise<void> {
+  const tmp = await mkdtemp(join(dirname(resolve(zip)), '.rodoslov-zip-'));
+  try {
+    const root = join(tmp, basename(atdb, extname(atdb)));
+    await mkdir(root);
+    await copyFile(atdb, join(root, basename(atdb)));
+    const files = filesDirFor(atdb);
+    // scans may be links to another disk: the archive takes what they lead to, a dead link has nothing to take
+    if (existsSync(files)) await cp(files, join(root, basename(files)), { recursive: true, dereference: true, filter: (src) => existsSync(src) });
+    const out = join(tmp, 'out.zip');
+    await run('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--zlibCompressionLevel', '0', root, out]);
+    await rename(out, zip);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Files under a folder. Links are deleted: an archive from someone else must not lead outside its folder. */
+async function plainFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isSymbolicLink()) await rm(p);
+    else if (e.isDirectory()) out.push(...(await plainFiles(p)));
+    else out.push(p);
+  }
+  return out;
+}
+
+/** Unpacks an archive into a new folder and returns the .atdb inside it. */
+export async function restoreArchive(zip: string, intoDir: string): Promise<string> {
+  let target = join(intoDir, basename(zip, extname(zip)));
+  for (let n = 2; existsSync(target); n++) target = join(intoDir, `${basename(zip, extname(zip))} (${n})`);
+  await mkdir(target);
+  await run('/usr/bin/ditto', ['-x', '-k', zip, target]);
+  const found = (await plainFiles(target)).map((f) => f.slice(target.length + 1)).filter((f) => f.endsWith('.atdb') && !f.startsWith('__MACOSX'))
+    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
+  if (!found) throw new ProjectError('no .atdb file in the archive');
+  return join(target, found);
+}
+
+/** Stored paths of everything in the files folder. */
+export async function listFiles(atdb: string): Promise<string[]> {
+  const dir = filesDirFor(atdb);
+  if (!existsSync(dir)) return [];
+  return (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => !e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(dir.length + 1));
+}
+
+export interface UndoState { undo: OpRecord | null; redo: OpRecord | null; ops: OpRecord[] }
+
+/** Linear undo/redo stacks from the journal; survives restarts because the journal does. */
+export function undoState(ws: Workspace): UndoState {
+  const ops = history(ws);
+  const byId = new Map(ops.map((o) => [o.id, o]));
+  const u: number[] = [];
+  let r: number[] = [];
+  for (const o of ops) {
+    if (o.kind === 'undo') {
+      const i = u.lastIndexOf(o.undoes!);
+      if (i >= 0) u.splice(i, 1);
+      r.push(o.id);
+    } else if (o.kind === 'redo') {
+      const i = r.lastIndexOf(o.undoes!);
+      if (i >= 0) r.splice(i, 1);
+      u.push(o.id);
+    } else {
+      u.push(o.id);
+      r = [];
+    }
+  }
+  return { undo: byId.get(u.at(-1) ?? -1) ?? null, redo: byId.get(r.at(-1) ?? -1) ?? null, ops };
+}
+
+export function undoLast(ws: Workspace): OpRecord | null {
+  const s = undoState(ws).undo;
+  return s ? undo(ws, s.id, 'owner') : null;
+}
+export function redoLast(ws: Workspace): OpRecord | null {
+  const s = undoState(ws).redo;
+  return s ? redo(ws, s.id, 'owner') : null;
+}

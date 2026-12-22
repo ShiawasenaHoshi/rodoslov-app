@@ -1,0 +1,36 @@
+# Assistant (MCP)
+
+Lets an MCP client (Claude Desktop, Claude Code) answer questions about the tree open in Rodoslov and edit it when the
+user asks. The app itself still makes no network calls and needs no LLM.
+
+    Claude ⇄ stdio ⇄ dist-app/mcp/server.cjs ⇄ assistant.sock (mode 0600, in userData) ⇄ main process ⇄ OpenDocument
+
+- `src/assistant/tools.ts`: the tools, their schemas and the instructions the client gets. No imports, shared by both ends.
+- `src/mcp/server.ts`: the stdio server. Holds no data and never opens a file. Runs on the app's own executable
+  (`ELECTRON_RUN_AS_NODE=1`), so the user installs nothing. Starts the app when it is not running.
+- `src/app/main/assistant-socket.ts`: one JSON line in, one out.
+- `src/assistant/assistant.ts`: runs a tool on the `Model`; edits go through `applyEdits` like the user's own.
+
+Why through the window and not the file: one writer, one lock, one undo history, and the user sees every change at once.
+
+## Rules
+
+- Off by default. Settings → Помощник: off, answers only, answers and edits. The app enforces this, not the client.
+- An edit is one journal operation titled «Помощник: …». `undo_last` takes back only such operations.
+- Edits stay unsaved until the user saves or asks for `save_file`; the first save keeps a `.bak` as always.
+- Edits are refused while any form has typed but unsaved text. Other open dialogs are closed by an edit: they hold old data.
+- If the assistant has deleted anything since the last save, `save_file` asks the user in the window first. Its edits
+  carry `actor = 'agent'` in the journal.
+- Calls go through the same queue as the window's. A call that waits over 45 s behind a question on the screen is
+  dropped, and is not carried out later.
+- "Only on an explicit request" is in every editing tool's description and in the instructions; that part is up to the
+  model. The client's own approval prompt and the setting above are the hard limits.
+- Whatever the assistant reads goes to the client's servers, living people included. The settings say so.
+
+«Подключить к Claude» adds a `rodoslov` entry to `claude_desktop_config.json` and keeps a copy of the previous file in
+`claude_desktop_config.json.before-rodoslov`. For Claude Code, from the installed app:
+
+    claude mcp add rodoslov -e ELECTRON_RUN_AS_NODE=1 \
+      -e RODOSLOV_SOCKET="$HOME/Library/Application Support/Родослов/assistant.sock" -- \
+      "/Applications/Родослов.app/Contents/MacOS/Родослов" \
+      "/Applications/Родослов.app/Contents/Resources/app.asar/dist-app/mcp/server.cjs"
