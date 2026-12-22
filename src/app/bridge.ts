@@ -26,8 +26,12 @@ export interface PageSize { width: number; height: number; landscape?: boolean }
 export interface Api {
   info(): Promise<AppInfo>;
   setSetting(key: string, value: unknown): Promise<void>;
-  /** Writes this app into the settings of Claude Desktop as an MCP server. */
-  connectClaude(): Promise<void>;
+  /** Writes this app into the settings of Claude Desktop or Gemini for Mac as an MCP server. */
+  /** For Gemini returns the command the user pastes into its window. */
+  connectAssistant(client: 'claude' | 'gemini'): Promise<string | null>;
+  /** Opens the page of Gemini where servers are added. */
+  openGemini(): Promise<void>;
+  copyText(text: string): Promise<void>;
   current(): Promise<DocState | null>;
   /** Without a path asks for one; null when the user cancels. */
   open(path?: string): Promise<DocState | null>;

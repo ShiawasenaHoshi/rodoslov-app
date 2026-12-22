@@ -7,6 +7,7 @@ import type { HistoryItem } from '../bridge.ts';
 import { bridge } from '../bridge-client.ts';
 import { eventTypeOptions, stamp, useOptions } from './cards.tsx';
 import { PersonLink } from './inspector.tsx';
+import { isMac } from './os.ts';
 import { useApp, useDoc } from './store.tsx';
 import { Btn, Check, Dialog, Icon, Picker, Row, Segmented, Select, Text } from './ui.tsx';
 import type { Pick } from './ui.tsx';
@@ -55,19 +56,51 @@ export function KinshipDialog({ a, onClose }: { a?: string | undefined; onClose:
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const { setting, setSetting, attempt, toast } = useApp();
+  const { setting, setSetting, attempt } = useApp();
   const access = setting<'off' | 'read' | 'edit'>('assistant', 'off');
+  const [connected, setConnected] = useState<{ client: 'claude' | 'gemini'; command: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const connect = (client: 'claude' | 'gemini'): void => {
+    setConnected(null);
+    setBusy(true);
+    void attempt(async () => ({ client, command: (await bridge.connectAssistant(client)) ?? '' })).then((done) => {
+      setBusy(false);
+      if (done === null) return;
+      if (access === 'off') setSetting('assistant', 'edit');
+      setConnected(done);
+    });
+  };
   return <Dialog title="Настройки" wide onClose={onClose} footer={<><span className="grow" /><Btn kind="primary" onClick={onClose}>Готово</Btn></>}>
     <Row label="Оформление"><Segmented label="Оформление" value={setting('theme', 'auto')} options={[['auto', 'Как в системе'], ['light', 'Светлое'], ['dark', 'Тёмное']]} onChange={(v) => setSetting('theme', v)} /></Row>
     <Row label="Размер текста"><Segmented label="Размер текста" value={setting('zoom', 100)} options={[[90, 'Мелкий'], [100, 'Обычный'], [115, 'Крупный'], [130, 'Очень крупный']]} onChange={(v) => setSetting('zoom', v)} /></Row>
     <Row label="Карточка"><Check value={setting('allFields', false)} onChange={(v) => setSetting('allFields', v)}>Всегда показывать все поля человека</Check></Row>
     <Row label="При запуске"><Check value={setting('reopen', true)} onChange={(v) => setSetting('reopen', v)}>Открывать последний файл</Check></Row>
     <Row label="Помощник"><Segmented label="Помощник" value={access} options={[['off', 'Выключен'], ['read', 'Отвечает'], ['edit', 'Отвечает и правит']]} onChange={(v) => setSetting('assistant', v)} /></Row>
-    {access !== 'off' && <Row label=""><div className="assistant">
-      <p className="muted small">Подключённый помощник, например Claude, сможет читать открытое древо{access === 'edit' ? ' и предлагать правки. Перед каждой Родослов покажет, что изменится, и спросит вас. Внесённое можно отменить, в файл оно попадает после сохранения' : ''}. Всё, что помощник прочитает, в том числе о живых людях, уходит в интернет на серверы его разработчика.</p>
-      <Btn onClick={() => void attempt(() => bridge.connectClaude()).then((r) => { if (r !== null) toast('Готово. Закройте Claude полностью и откройте снова.'); })}>Подключить к Claude</Btn>
-    </div></Row>}
+    <Row label=""><div className="assistant">
+      <p className="muted small">Помощник отвечает на вопросы об открытом древе{access === 'read' ? '' : ' и вносит правки по вашей просьбе. Перед каждой правкой Родослов покажет, что изменится, и спросит вас. Внесённое можно отменить, в файл оно попадает после сохранения'}. Всё, что помощник прочитает, в том числе о живых людях, уходит в интернет на серверы его разработчика.</p>
+      <div className="buttons">{isMac && <Btn disabled={busy} onClick={() => connect('gemini')}>Подключить Gemini</Btn>}<Btn disabled={busy} onClick={() => connect('claude')}>Подключить Claude</Btn></div>
+      {busy && <p role="status" className="muted small">Готовлю подключение, это займёт несколько секунд…</p>}
+      {connected?.client === 'claude' && <div role="status"><strong>Claude подключён. Осталось два шага:</strong><ol>
+        <li>Закройте Claude полностью{isMac ? ' (⌘Q)' : ''} и откройте снова.</li>
+        <li>Начните новый чат и спросите: «Кто есть в моём древе?»</li>
+      </ol><p className="muted small">Родослов в это время должен быть открыт.</p></div>}
+      {connected?.client === 'gemini' && <GeminiSteps command={connected.command} />}
+    </div></Row>
   </Dialog>;
+}
+
+/** Gemini lets nobody add a server from outside, so the user does it once; labels are those of its Russian window. */
+export function GeminiSteps({ command }: { command: string }) {
+  const { attempt } = useApp();
+  const [copied, setCopied] = useState('');
+  const copy = (what: string, text: string) => <Btn onClick={() => void attempt(async () => { await bridge.copyText(text); return true; }).then((ok) => { if (ok) setCopied(what); })}>{copied === what ? `${what}: скопировано` : `Скопировать ${what === 'Название' ? 'название' : 'команду'}`}</Btn>;
+  return <div role="status"><strong>Родослов готов. Теперь один раз добавьте его в Gemini:</strong><ol>
+    <li><Btn onClick={() => void attempt(() => bridge.openGemini())}>Открыть Gemini</Btn> Откроется страница «Коннекторы». Нажмите там «+ Пользовательское» и выберите «Локальный MCP-сервер».</li>
+    <li>{copy('Название', 'rodoslov')} и вставьте в поле «Название» (⌘V).</li>
+    <li>{copy('Команда', command)} и вставьте в поле «Команда». Остальное не трогайте, нажмите «Далее».</li>
+    <li>Прокрутите текст до конца, поставьте галочку «Я понимаю и принимаю риски» и нажмите «Подключить».</li>
+    <li>В Gemini начните новый чат, наберите @rodoslov, выберите его в подсказке и спросите: «Кто есть в моём древе?»</li>
+  </ol><p className="muted small">Добавлять нужно только один раз. Когда спрашиваете Gemini, Родослов должен быть открыт.</p></div>;
 }
 
 const FIELD_TABLES = [[T.Person, 'Человек'], [T.Event, 'Событие'], [T.Place, 'Место'], [T.Source, 'Источник'], [T.Document, 'Документ'], [T.Clan, 'Род'], [T.Task, 'Задача']] as const;

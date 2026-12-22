@@ -1,9 +1,10 @@
-import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { socketFor } from '../../src/assistant/socket-path.ts';
-import { addToClaude } from '../../src/app/main/claude-config.ts';
+import { addServer, geminiLauncher, prepareGemini } from '../../src/app/main/assistant-clients.ts';
 import { listenForAssistant } from '../../src/app/main/assistant-socket.ts';
 import { OpenDocument } from '../../src/app/main/document.ts';
 import { callTool } from '../../src/assistant/assistant.ts';
@@ -146,15 +147,35 @@ it('schemas are valid and arguments are checked', () => {
 it('adds itself to the settings of Claude and keeps the rest', async () => {
   const f = join(await makeTempDir(), 'c.json');
   const e = { command: '/x', args: ['y'], env: {} };
-  addToClaude(f, e);
+  addServer(f, e, 'Claude');
   writeFileSync(f, JSON.stringify({ preferences: { a: 1 }, mcpServers: { other: { command: 'z' } } }));
-  addToClaude(f, e);
+  addServer(f, e, 'Claude');
   expect(JSON.parse(readFileSync(f, 'utf8'))).toEqual({ preferences: { a: 1 }, mcpServers: { other: { command: 'z' }, rodoslov: e } });
-  addToClaude(f, e);
+  addServer(f, e, 'Claude');
   expect(JSON.parse(readFileSync(`${f}.before-rodoslov`, 'utf8')).mcpServers).toEqual({ other: { command: 'z' } });
   writeFileSync(f, '{broken');
-  expect(() => addToClaude(f, e)).toThrow(/не трогаю/);
+  expect(() => addServer(f, e, 'Claude')).toThrow(/не трогаю/);
   expect(readFileSync(f, 'utf8')).toBe('{broken');
+});
+
+it.runIf(process.platform === 'darwin')('gives Gemini its own copy of the app, renewed after an update', async () => {
+  const root = await makeTempDir();
+  const home = join(root, "ho'me");
+  const bundle = join(root, 'Родослов.app');
+  mkdirSync(join(bundle, 'Contents'), { recursive: true });
+  const exe = join(bundle, 'Contents/run');
+  const make = (text: string): void => writeFileSync(exe, `#!/bin/sh\necho "${text} $1 $ELECTRON_RUN_AS_NODE $RODOSLOV_SOCKET"\n`, { mode: 0o755 });
+  const app = { bundle, exe, server: join(bundle, 'Contents/s.cjs'), socket: '/a b/s.sock' };
+  const run = (): string => execFileSync(geminiLauncher(home), { encoding: 'utf8' }).trim();
+  const copied = join(home, '.local/share/rodoslov/runtime/Contents/s.cjs');
+  make('one');
+  await prepareGemini(home, { ...app, version: '1' });
+  expect(run()).toBe(`one ${copied} 1 /a b/s.sock`);
+  make('two');
+  await prepareGemini(home, { ...app, version: '1' });
+  expect(run()).toContain('one');
+  await prepareGemini(home, { ...app, version: '2' });
+  expect(run()).toContain('two');
 });
 
 it('the socket is private and survives rubbish', async () => {

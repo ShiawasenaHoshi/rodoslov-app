@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import { sameFile } from '../../core/workspace/export.ts';
 import type { Api, ApiName, AssistantNews, DocState, PageSize, Reply } from '../bridge.ts';
 import { listenForAssistant } from './assistant-socket.ts';
 import type { Answer } from './assistant-socket.ts';
-import { addToClaude, claudeConfigs } from './claude-config.ts';
+import { addServer, claudeConfigs, GEMINI_CONNECTORS, geminiLauncher, geminiPrepared, hasGemini, prepareGemini } from './assistant-clients.ts';
 import { OpenDocument } from './document.ts';
 import { errorRu } from './errors-ru.ts';
 
@@ -182,16 +182,26 @@ async function withPage<T>(html: string, size: { width: number; height: number }
 const MICRON = 25400;
 const pdfSize = (p: PageSize) => ({ pageSize: { width: p.width / 25.4, height: p.height / 25.4 }, landscape: p.landscape ?? false, printBackground: true, preferCSSPageSize: false, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
 
+const readyGemini = (): Promise<void> => prepareGemini(homedir(), { bundle: resolve(process.execPath, '../../..'), exe: process.execPath, server: MCP, version: app.getVersion(), socket: socketPath() });
+
 const near = (name: string): string => join(doc ? dirname(doc.file) : app.getPath('documents'), name);
 
 const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: string): Promise<string[]> } = {
   async info() { return { version: app.getVersion(), recent: settings.recent.filter((f) => existsSync(f)), settings: settings.values }; },
   async setSetting(key, value) { settings.values[key] = value; storeSettings(); if (key === 'assistant') switchAssistant(); },
-  async connectClaude() {
+  async connectAssistant(client) {
     if (!app.isPackaged) throw new Error('Подключить можно только собранное приложение.');
     if (/^\/Volumes\/|\/AppTranslocation\//.test(process.execPath)) throw new Error('Сначала перенесите «Родослов» в папку «Программы» и откройте его оттуда.');
-    for (const config of claudeConfigs(homedir())) addToClaude(config, { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath() } });
+    if (client === 'gemini') {
+      if (!isMac || !hasGemini(homedir())) throw new Error('На этом компьютере не нашлась программа Gemini. Установите её с сайта gemini.google, откройте один раз и нажмите кнопку снова.');
+      await readyGemini();
+      return geminiLauncher(homedir());
+    }
+    for (const config of claudeConfigs(homedir())) addServer(config, { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath() } }, 'Claude');
+    return null;
   },
+  async openGemini() { await shell.openExternal(GEMINI_CONNECTORS); },
+  async copyText(text) { clipboard.writeText(text); },
   async current() {
     if (!doc && pendingFile) { const f = pendingFile; pendingFile = null; return openPath(f); }
     return doc?.state() ?? null;
@@ -506,4 +516,6 @@ else void app.whenReady().then(() => {
   buildMenu();
   createWindow();
   switchAssistant();
+  // after an update Gemini's copy of the app must follow
+  if (isMac && app.isPackaged && !process.env.RODOSLOV_USER_DATA && geminiPrepared(homedir())) void readyGemini().catch((e: Error) => console.error('gemini:', e.message));
 });

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { expect, it } from 'vitest';
 import yazl from 'yazl';
-import { claudeConfigs } from '../../../src/app/main/claude-config.ts';
+import { claudeConfigs } from '../../../src/app/main/assistant-clients.ts';
 import { pack, unpack } from '../../../src/core/edit/zip.ts';
 import { diskName } from '../../../src/core/platform.ts';
 import { sameFile } from '../../../src/core/workspace/export.ts';

@@ -9,7 +9,7 @@ What is inside: people, events, places, documents with frames on scans, sources,
 printing on several sheets; narrative reports (PDF, HTML, CSV); filters, statistics, calendar, checks, duplicates and
 merging; GEDCOM import and export; archives; undo that survives a restart. How it is built: [docs/design/app.md](docs/design/app.md).
 
-An optional assistant lets Claude answer questions about the open tree and edit it on request (MCP, off by default):
+An optional assistant lets Claude or Gemini answer questions about the open tree and edit it on request (MCP, off by default):
 the app itself asks Yes/No before every change, undo and save.
 Settings → Помощник, see [docs/design/assistant.md](docs/design/assistant.md).
 

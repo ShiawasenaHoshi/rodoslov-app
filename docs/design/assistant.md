@@ -29,8 +29,19 @@ Why through the window and not the file: one writer, one lock, one undo history,
   model. The question in the window and the setting above are the hard limits.
 - Whatever the assistant reads goes to the client's servers, living people included. The settings say so.
 
-«Подключить к Claude» adds a `rodoslov` entry to `claude_desktop_config.json` and keeps a copy of the previous file in
-`claude_desktop_config.json.before-rodoslov`. For Claude Code, from the installed app:
+«Подключить Claude» adds a `rodoslov` entry to `claude_desktop_config.json` and keeps a copy of the previous file in
+`claude_desktop_config.json.before-rodoslov`.
+
+«Подключить Gemini» (Mac only) prepares the launch command; the user then adds the server in Gemini's own window once
+(Настроить → Коннекторы → + Пользовательское → Локальный MCP-сервер). The app opens that page
+(`googlegemini://?target=customize`), gives the name and the command to copy and lists the steps. Gemini 1.156.8 offers other
+programs nothing better: an entry in `~/.gemini/config/mcp_config.json` is listed after «@» but never started, and its
+`start_mcp_server` tool is not available in chats. Gemini starts local servers in a sandbox that runs nothing from
+/Applications but allows `~/.local`, so the app puts a clone of itself (no disk space on APFS) into
+`~/.local/share/rodoslov/runtime` with a launcher next to it, and renews both on the first start after an update; the
+command stays the same. Either button switches the assistant on when it was off.
+
+For Claude Code, from the installed app:
 
     claude mcp add rodoslov -e ELECTRON_RUN_AS_NODE=1 \
       -e RODOSLOV_SOCKET="$HOME/Library/Application Support/Родослов/assistant.sock" -- \

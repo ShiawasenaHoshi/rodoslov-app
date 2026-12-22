@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { ApiName, Reply } from '../bridge.ts';
 
 const NAMES: ApiName[] = [
-  'info', 'setSetting', 'connectClaude', 'current', 'open', 'create', 'save', 'saveAs', 'saveFiltered', 'addFrom', 'close', 'apply', 'undo', 'redo', 'history',
+  'info', 'setSetting', 'connectAssistant', 'openGemini', 'copyText', 'current', 'open', 'create', 'save', 'saveAs', 'saveFiltered', 'addFrom', 'close', 'apply', 'undo', 'redo', 'history',
   'pickDocuments', 'importDropped', 'subfolders', 'storedFiles', 'setCardOpen', 'openDocument', 'revealDocument', 'archive', 'restore', 'pickBytes', 'copyGedcomFiles', 'exportText', 'exportPdf',
   'exportPng', 'print', 'openExternal', 'nativeEdit',
 ];
