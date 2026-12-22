@@ -336,6 +336,19 @@ describe('layoutTree', () => {
       for (const p of all) expect(layoutTree(m, { ...o, collapsed: revealPerson(m, o, p)! }).people.has(p)).toBe(true);
     });
 
+    it('goes up by the fathers from every grandparent; the parents of the wives wait behind handles', async () => {
+      const f = await family('gf+gm: dad; mgf+mgm: mum; dad+mum: root; a+b: gf; c+d: gm; e+f: mgm; a1+a2: a; b1+b2: b; -+d1: d; b3+b4: b1; b5+b6: b2; a3+a4: a2');
+      const l = sound(layoutTree(f.m, wide(f)));
+      expect(drawn(f, l)).toBe('a a1 a2 b c d dad e f gf gm mgf mgm mum root');
+      expect(['b', 'a2', 'd'].map((n) => { const h = treeHandles(f.m, l).find((x) => x.up && x.node === at(f, l, n))!; return [h.label, h.open, h.side]; }))
+        .toEqual([['↑ её родители · 6 чел.', false, true], ['↑ её родители', false, true], ['↑ её родитель', false, true]]);
+      // behind the handle the same rule goes on: her father's line, not her mother's
+      const b = f.m.persons.get(f.id.b!)!.guid;
+      const more = sound(layoutTree(f.m, wide(f, { collapsed: new Set([upBranch(b)]) })));
+      expect(drawn(f, more)).toBe('a a1 a2 b b1 b2 b3 b4 c d dad e f gf gm mgf mgm mum root');
+      for (const n of ['b6', 'a3', 'd1']) expect(layoutTree(f.m, wide(f, { collapsed: revealPerson(f.m, wide(f), f.id[n]!)! })).people.has(f.id[n]!), n).toBe(true);
+    });
+
     it('draws a guessed parentage with dots', async () => {
       const f = await family('dad+mum: root sis_f');
       const birth = f.m.birthEvent(f.id.sis_f!)!;

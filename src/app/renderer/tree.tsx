@@ -163,13 +163,13 @@ export function TreeSection() {
   const c: Conf = { ...BASE, ...setting<Partial<Conf>>('tree', {}) };
   const set = (p: Partial<Conf>) => setSetting('tree', { ...c, ...p });
   // what is folded depends on whose tree it is: the direct line of one person is a side branch of another
-  const folds = setting('folds', NO_FOLDS);
+  const folds = setting('branches', NO_FOLDS);
   const wide = c.view === 'all' || c.view === 'blood';
   // the wide views store what differs from the direct line, the others what is closed
   const foldKey = `${doc.dbGuid ?? ''}/${root === null ? '' : m.guidOf(T.Person, root)}${wide ? '' : '/line'}`;
   const { mode, toggled } = folds[foldKey] ?? DIRECT;
   const collapsed = useMemo(() => new Set(toggled), [toggled]);
-  const setFold = (mode: Fold['mode'], s: Iterable<string>) => setSetting('folds', { ...folds, [foldKey]: { mode, toggled: [...s] } });
+  const setFold = (mode: Fold['mode'], s: Iterable<string>) => setSetting('branches', { ...folds, [foldKey]: { mode, toggled: [...s] } });
   const [dialog, setDialog] = useState<'look' | 'print' | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
   const ctxRef = useDismiss(ctx !== null, () => setCtx(null));
@@ -376,7 +376,7 @@ export function TreeSection() {
       <FilterButton /><Btn icon="columns" title="Вид карточек, поколения, оформление" onClick={() => setDialog('look')}></Btn>
       <MenuButton icon="save" title="Напечатать древо, сохранить в PDF или картинкой" label="Печать и сохранение" items={[{ label: 'Печать и PDF…', icon: 'print', disabled: !svg, run: () => setDialog('print') }, { label: 'Картинка PNG…', disabled: !svg, run: () => out(async () => bridge.exportPng(name, await svgToPng(forFile(), W + PAD * 2, H + PAD * 2))) }, { label: 'Картинка SVG…', disabled: !svg, run: () => out(() => bridge.exportText(name, 'svg', forFile())) }]} />
     </Toolbar>
-    {rootGuessed && root !== null && <div className="tree-note"><span>Главный человек не выбран. Пока древо построено от записи «{m.fullName(root)}»: это её прямая линия.</span><Btn onClick={() => setRoot(root)}>Оставить</Btn><Btn onClick={() => document.querySelector<HTMLInputElement>('.wide-pick input')?.focus()}>Выбрать другого</Btn></div>}
+    {rootGuessed && root !== null && <div className="tree-note"><span>Главный человек не выбран. Пока древо построено от записи «{m.fullName(root)}».</span><Btn onClick={() => setRoot(root)}>Оставить</Btn><Btn onClick={() => document.querySelector<HTMLInputElement>('.wide-pick input')?.focus()}>Выбрать другого</Btn></div>}
     <div className="canvas" ref={area} tabIndex={0} role="application" aria-label="Древо" style={{ background: style.background ?? undefined }} onPointerDownCapture={() => { moves.current++; }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onKeyDown={step}
       onDoubleClick={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) show({ kind: 'card', table: T.Person, guid: m.guidOf(T.Person, p)! }); }} onContextMenu={(e) => { const p = onButton(e) ? null : personAt(e); if (p !== null) { e.preventDefault(); select(T.Person, p); setCtx({ x: e.clientX, y: e.clientY, id: p }); } }}>
       {root === null && <Empty title="Древо пока пустое"><Btn icon="plus" kind="primary" onClick={() => show({ kind: 'card', table: T.Person, guid: null })}>Первый человек</Btn></Empty>}
@@ -389,7 +389,7 @@ export function TreeSection() {
       {root !== null && <div className="zoomer" role="toolbar" aria-label="Масштаб и ветки">
         <Btn kind="ghost" title="Мельче (−)" onClick={() => zoom(1 / 1.25)}>−</Btn><button title="Обычный размер" onClick={() => zoom(1 / v.k)}>{Math.round(v.k * 100)}%</button><Btn kind="ghost" title="Крупнее (+)" onClick={() => zoom(1.25)}>+</Btn>
         <i /><Btn kind="ghost" icon="fit" title="Всё древо в окне (0)" onClick={fit} /><Btn kind="ghost" icon="people" title="К главному человеку" onClick={() => goHome(centred(root, Math.max(v.k, 0.6)) ?? fitted())} />
-        {layout && <><i /><Btn kind="ghost" icon="fold" title="Свернуть всё: оставить предков и потомков главного человека" disabled={!canFold} onClick={foldAll}><span>Свернуть всё</span></Btn><Btn kind="ghost" icon="unfold" title="Развернуть всё: показать все ветки" disabled={!canUnfold} onClick={unfoldAll}><span>Развернуть всё</span></Btn></>}
+        {layout && <><i /><Btn kind="ghost" icon="fold" title="Свернуть всё: оставить потомков и предков по отцовским линиям" disabled={!canFold} onClick={foldAll}><span>Свернуть всё</span></Btn><Btn kind="ghost" icon="unfold" title="Развернуть всё: показать все ветки" disabled={!canUnfold} onClick={unfoldAll}><span>Развернуть всё</span></Btn></>}
       </div>}
       {ctx && <div className="ctx" ref={ctxRef} style={{ left: Math.min(ctx.x, innerWidth - 250), top: Math.min(ctx.y, innerHeight - 330) }}><MenuList items={objectMenu(T.Person, ctx.id)} close={() => setCtx(null)} /></div>}
     </div>

@@ -33,8 +33,8 @@ export interface TreeOptions {
   /** Branch keys as reported in `TreeNode.up` / `TreeNode.down`: those that differ from what `fold` says. */
   collapsed: ReadonlySet<string>;
   /**
-   * How branches stand until somebody touches them. 'direct' opens the root's ancestors and
-   * descendants and closes everything aside; it matters for 'all' and 'blood' only.
+   * How branches stand until somebody touches them. 'direct' opens the root's
+   * descendants and the father's line of every grandparent, and closes everything else; it matters for 'all' and 'blood' only.
    */
   fold?: 'open' | 'direct' | undefined;
   persons?: ReadonlySet<number> | undefined;
@@ -53,7 +53,7 @@ export interface TreeBranch {
   hidden: number;
   /** Everybody in the closed branch, however deep; marriages end the count, they lead to branches of their own. */
   total: number;
-  /** Closed when the tree is folded to the direct line. */
+  /** Closed when the tree is folded. */
   side: boolean;
   collapsed: boolean;
   /** Who is right behind the handle, and how many of them; 'moreChildren' when one child is drawn already. */
@@ -157,7 +157,7 @@ interface Unit {
 }
 interface Scene { root: N; nodes: N[]; units: Unit[]; primary: Map<number, N>; via: Map<number, number> }
 
-interface Sets { up: (p: number) => boolean; down: (p: number) => boolean; ancestors: Set<number>; descendants: Set<number>; direct: Set<number>; blood: Set<number> }
+interface Sets { up: (p: number) => boolean; down: (p: number) => boolean; ancestors: Set<number>; trunk: Set<number>; descendants: Set<number>; direct: Set<number>; blood: Set<number> }
 
 export const upBranch = (guid: string): string => `up:${guid}`;
 export const downBranch = (guid: string): string => `down:${guid}`;
@@ -217,7 +217,11 @@ class Walker {
     const none = (): boolean => false;
     const any = (): boolean => true;
     const isUp = (p: number): boolean => ancestors.has(p);
-    const base = { ancestors, descendants, direct, blood };
+    // whose parents a folded tree shows: anybody's up to the grandparents, further up only the men's
+    const depth = new Map([[o.root, 0]]);
+    for (const [p, d] of depth) for (const q of parents(p)) if (!depth.has(q)) depth.set(q, d + 1);
+    const trunk = new Set([...ancestors].filter((p) => (depth.get(p) ?? 0) <= 2 || m.persons.get(p)?.sex !== 2));
+    const base = { ancestors, trunk, descendants, direct, blood };
     switch (o.kind) {
       case 'ancestors': return { ...base, up: isUp, down: none };
       case 'descendants': return { ...base, up: none, down: (p) => descendants.has(p) };
@@ -250,13 +254,13 @@ class Walker {
     const out = new Set<string>();
     for (const [p, { guid }] of m.persons) {
       const [up, down] = [upBranch(guid), downBranch(guid)];
-      if (sets.ancestors.has(p) === o.collapsed.has(up)) out.add(up);
+      if (sets.trunk.has(p) === o.collapsed.has(up)) out.add(up);
       if (sets.descendants.has(p) === o.collapsed.has(down)) out.add(down);
     }
     return out;
   }
 
-  isSide(p: number, up: boolean): boolean { return !(up ? this.sets.ancestors : this.sets.descendants).has(p); }
+  isSide(p: number, up: boolean): boolean { return !(up ? this.sets.trunk : this.sets.descendants).has(p); }
 
   /** People behind a closed branch at any depth, without those in `drawn`. */
   behind(person: number, up: boolean, gen: number, own: readonly string[], drawn: ReadonlySet<number>, allowed: ReadonlySet<number> | null): Set<number> {
