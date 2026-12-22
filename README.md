@@ -16,14 +16,15 @@ Settings → Помощник, see [docs/design/assistant.md](docs/design/assist
 
     npm install
     npm run app          # build and start; a file path may follow: npm run app -- tree.atdb
-    npm run dist         # release/mac-arm64/Родослов.app and a .dmg (ad hoc signature, for this Mac)
+    npm run dist         # release/mac-arm64/Родослов.app and a .dmg, not notarized
+    npm run dist:release # the same, signed with a Developer ID and notarized (needs the notarytool profile `rodoslov`)
     npm run dist:win     # on Windows: release/Rodoslov-Setup-<version>-x64.exe, installs for the current user
     npm test             # core and model
     npm run test:ui      # drives the real window with Playwright
     npm run typecheck
 
-Needs Node 24 or newer and macOS on Apple silicon or 64-bit Windows 10/11. The builds are not signed with a paid
-certificate: on another Mac the first start has to be allowed in System Settings → Privacy & Security, on Windows
+Needs Node 24 or newer and macOS on Apple silicon or 64-bit Windows 10/11. Released Mac builds are signed
+with a Developer ID and notarized by Apple. The Windows installer is not signed:
 SmartScreen asks once («Подробнее» → «Выполнить в любом случае»). `.github/workflows/windows.yml` runs the tests on
 Windows, builds the installer, installs it and tries the installed app.
 
@@ -51,6 +52,10 @@ and `pushkin-date-display.json` were made by hand in its window.
 An independent project, not affiliated with Genery; «Древо Жизни» is the name of their program and is used here only to
 say which files Rodoslov opens. The first save keeps the previous file as `.bak`, but keep a copy of your own too.
 Libraries inside the app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Reporting a vulnerability: [SECURITY.md](SECURITY.md).
+
+## Support
+
+Rodoslov is free. If it helps you, you can [buy me a coffee](https://buymeacoffee.com/shiawasenahoshi).
 
 ## Licence
 

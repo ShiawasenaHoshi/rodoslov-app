@@ -28,6 +28,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'rodoslov-doc', privileges: { st
 const EMPTY = join(import.meta.dirname, '../assets/empty.atdb');
 const MCP = join(import.meta.dirname, '../mcp/server.cjs');
 const RENDERER = join(import.meta.dirname, '../renderer/index.html');
+const DONATE = 'https://buymeacoffee.com/shiawasenahoshi';
 
 // ── settings ──
 interface Settings { recent: string[]; values: Record<string, unknown> }
@@ -399,10 +400,11 @@ async function answerAssistant(tool: string, args: unknown): Promise<Answer> {
 // ── menu ──
 const cmd = (label: string, id: string, accelerator?: string): MenuItemConstructorOptions => ({ label, ...(accelerator ? { accelerator: accelerator.replace('Cmd', 'CmdOrCtrl') } : {}), click: () => win?.webContents.send('menu', id) });
 const sep: MenuItemConstructorOptions = { type: 'separator' };
+const donate: MenuItemConstructorOptions = { label: 'Поддержать разработчика…', click: () => void shell.openExternal(DONATE) };
 function buildMenu(): void {
   const recent = settings.recent.filter((f) => existsSync(f)).map((f): MenuItemConstructorOptions => ({ label: basename(f), toolTip: f, click: () => void openAndSend(f) }));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
+    ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, donate, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
     { label: 'Файл', submenu: [
       cmd('Новый…', 'new', 'Cmd+Shift+N'), cmd('Открыть…', 'open', 'Cmd+O'), { label: 'Недавние', submenu: recent.length ? recent : [{ label: 'Пусто', enabled: false }] }, sep,
       cmd('Сохранить', 'save', 'Cmd+S'), cmd('Сохранить как…', 'saveAs', 'Cmd+Shift+S'), cmd('Сохранить отфильтрованных как…', 'saveFiltered'), sep,
@@ -414,7 +416,7 @@ function buildMenu(): void {
     { label: 'Добавить', submenu: [cmd('Человека…', 'addPerson', 'Cmd+N'), cmd('Событие…', 'addEvent', 'Cmd+E'), cmd('Документ…', 'addDocument', 'Cmd+D'), cmd('Место…', 'addPlace'), cmd('Источник…', 'addSource'), cmd('Род…', 'addClan'), cmd('Задачу…', 'addTask')] },
     { label: 'Вид', submenu: [cmd('Люди', 'go:people', 'Cmd+1'), cmd('Древо', 'go:tree', 'Cmd+2'), cmd('События', 'go:events', 'Cmd+3'), cmd('Документы', 'go:documents', 'Cmd+4'), cmd('Места', 'go:places', 'Cmd+5'), cmd('Источники', 'go:sources', 'Cmd+6'), cmd('Роды', 'go:clans', 'Cmd+7'), cmd('Задачи', 'go:tasks', 'Cmd+8'), cmd('Отчёты', 'go:reports', 'Cmd+9'), cmd('Замечания', 'go:checks', 'Cmd+0'), sep, cmd('Назад', 'back', 'Cmd+['), cmd('Вперёд', 'forward', 'Cmd+]'), sep, { role: 'togglefullscreen', label: 'Во весь экран' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' } as MenuItemConstructorOptions])] },
     { label: 'Инструменты', submenu: [cmd('Степень родства…', 'kinship'), cmd('Поиск дублей', 'go:duplicates'), cmd('Типы событий и поля…', 'schema'), cmd('Календарь памятных дат', 'go:calendar')] },
-    isMac ? { role: 'windowMenu', label: 'Окно' } : { label: 'Справка', submenu: [{ label: 'О программе «Родослов»', click: () => void dialog.showMessageBox(win!, { type: 'info', message: 'Родослов', detail: `Версия ${app.getVersion()}` }) }] },
+    isMac ? { role: 'windowMenu', label: 'Окно' } : { label: 'Справка', submenu: [{ label: 'О программе «Родослов»', click: () => void dialog.showMessageBox(win!, { type: 'info', message: 'Родослов', detail: `Версия ${app.getVersion()}` }) }, donate] },
   ]));
 }
 async function openAndSend(file: string): Promise<void> {

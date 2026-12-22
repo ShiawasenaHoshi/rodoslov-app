@@ -18,6 +18,7 @@
     "build": "node scripts/build-app.mjs",
     "app": "node scripts/build-app.mjs && electron .",
     "dist": "node scripts/build-app.mjs && electron-builder --mac --publish never",
+    "dist:release": "node scripts/build-app.mjs && APPLE_KEYCHAIN_PROFILE=rodoslov electron-builder --mac --publish never -c.forceCodeSigning=true -c.mac.notarize=true",
     "dist:win": "node scripts/build-app.mjs && electron-builder --win --publish never"
   },
   "devDependencies": {

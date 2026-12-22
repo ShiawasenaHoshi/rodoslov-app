@@ -6,9 +6,9 @@ mac:
   category: public.app-category.reference
   icon: build/icon.icns
   target: [{ target: dmg, arch: [arm64] }]
-  # personal use on this Mac: signed ad hoc, not notarized
-  identity: '-'
-  hardenedRuntime: false
+  # signed with the Developer ID found in the keychain; notarized only by dist:release
+  hardenedRuntime: true
+  notarize: false
   fileAssociations:
     # Genery stays the default program for its files
     - { ext: atdb, name: Файл древа, role: Editor, rank: Alternate }
@@ -25,3 +25,9 @@ nsis:
   installerLanguages: [ru_RU]
   language: '1049'
 electronLanguages: [ru, en-US, en]
+# runAsNode stays on: Claude starts the MCP server on the app's own executable.
+# --inspect stays on: scripts/smoke-win.mjs drives the installed app through it.
+electronFuses:
+  enableNodeOptionsEnvironmentVariable: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
