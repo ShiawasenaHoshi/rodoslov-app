@@ -176,6 +176,31 @@ describe('layoutTree', () => {
     expect(go('d', { kind: 'all', adopted: 'hide' })[0]).toBe('d dw e p q');
   });
 
+  it('an adopting step-parent is drawn once, next to the parent', async () => {
+    for (const adoption of ['step+-= root', 'step+-= root bro', 'step+mum= root', 'step+mum= root bro', 'step+other= root']) {
+      const f = await family(`gf+gm: mum; dad+mum: root bro; dad+mum/; dad+w2: half; step+mum!; step+mum: late; root+wife: kid; ${adoption}`);
+      const everybody = Object.keys(f.id).sort().join(' ');
+      for (const kind of ['all', 'blood'] as const) for (const direction of DIRECTIONS) for (const fold of ['open', 'direct'] as const) {
+        const l = sound(layoutTree(f.m, opt(f.id.root!, { kind, direction, fold })));
+        if (kind === 'all' && fold === 'open') expect(drawn(f, l)).toBe(everybody);
+        if (adoption.includes('other')) continue;
+        expect(l.nodes.filter((n) => n.duplicateOf), `${adoption} ${kind} ${fold}`).toEqual([]);
+        expect(l.links.filter((k) => k.kind === 'adopted' && k.key.endsWith(`:p${f.id.root}`))).toHaveLength(1);
+      }
+      for (const root of Object.values(f.id)) for (const kind of KINDS) sound(layoutTree(f.m, opt(root, { kind })));
+    }
+  });
+
+  it('names what everybody is to the root', async () => {
+    const f = await family('ggf+ggm: gf aunt_f; gf+gm: dad; dad+mum: root; root+wife!; root+wife: kid');
+    const l = layoutTree(f.m, opt(f.id.root!, { kind: 'all', fold: 'open' }));
+    const svg = renderTreeSvg(f.m, l, { ...DEFAULT_STYLE, kinship: true });
+    for (const term of ['отец', 'мать', 'дедушка', 'бабушка', 'прадед', 'прабабушка', 'жена', 'сын']) expect(svg).toContain(`>${term}<`);
+    expect(svg.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('двоюродная бабушка');
+    expect(svg).not.toContain('тот же человек');
+    expect(renderTreeSvg(f.m, l, DEFAULT_STYLE)).not.toContain('>отец<');
+  });
+
   it('closes branches and counts the hidden', async () => {
     const f = await family(BIG);
     const guid = (n: string): string => f.m.persons.get(f.id[n]!)!.guid;

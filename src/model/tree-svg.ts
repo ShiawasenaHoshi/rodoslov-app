@@ -4,6 +4,7 @@ import type { Chart } from './charts.ts';
 import { plural } from './dates-util.ts';
 import { LABEL_ROW } from './tree-layout.ts';
 import { maidenSurname } from './maiden.ts';
+import { makeKinship } from './kinship.ts';
 import type { TreeBranch, TreeLayout, TreeLink, TreeNode } from './tree-layout.ts';
 
 /** Drawing a tree or a chart as a standalone SVG, for export and printing; the screen reuses `nodeLines` and `nodeContent`. */
@@ -29,6 +30,8 @@ export interface TreeStyle {
   fields: NodeField[];
   /** Women go by the surname they were born with, or by none when it is not known. */
   maiden?: boolean;
+  /** The last line of a card in a tree: what the person is to the root, «прабабушка». */
+  kinship?: boolean;
   colorBy: 'sex' | 'clan' | 'none';
   maleFill: string; femaleFill: string; unknownFill: string;
   maleBorder: string; femaleBorder: string; unknownBorder: string;
@@ -191,12 +194,13 @@ export function fitLines(lines: readonly NodeLine[], width: number, height: numb
 
 export interface NodeContent { photo: { x: number; y: number; w: number; h: number } | null; lines: PlacedLine[] }
 /** Text and photo of one box, relative to its corner. */
-export function nodeContent(m: Model, person: number, w: number, h: number, style: TreeStyle, hasPhoto = false, measure: Measure = measureFor(style)): NodeContent {
+export function nodeContent(m: Model, person: number, w: number, h: number, style: TreeStyle, hasPhoto = false, measure: Measure = measureFor(style), kin = ''): NodeContent {
   const pad = Math.min(8, w * 0.06);
   const photo = hasPhoto && style.fields.some((f) => f.field === 'photo') && w > h * 0.9 ? { x: 5, y: 5, w: Math.min((h - 10) * 0.78, w * 0.36), h: h - 10 } : null;
   const left = photo ? photo.x + photo.w + 6 : pad;
   const width = w - left - pad;
-  const lines = fitLines(nodeLines(m, person, style), width, h - 6, measure);
+  const own = nodeLines(m, person, style);
+  const lines = fitLines(kin ? [...own, { text: kin, size: style.fontSize * 0.92, bold: false, muted: false }] : own, width, h - 6, measure);
   const total = lines.reduce((s, l) => s + l.size * 1.22, 0);
   let y = (h - total) / 2;
   return {
@@ -283,7 +287,7 @@ const textEl = (t: string, x: number, y: number, size: number, fill: string, ext
 /** Null: the style paints side branches like the rest. */
 export const asideColor = (style: TreeStyle, hue: number | null | undefined): string | null => (style.asideColors && hue !== null && hue !== undefined ? style.asideColors[hue % style.asideColors.length]! : null);
 
-function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undefined, measure: Measure): string {
+function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undefined, measure: Measure, kin: string): string {
   const out = [`<g data-node="${esc(n.key)}" transform="translate(${num(n.x)} ${num(n.y)})">`];
   const { fill, border } = nodeColors(m, n.person, style);
   const isRoot = style.highlightRoot && n.role === 'root';
@@ -295,7 +299,7 @@ function treeNode(m: Model, n: TreeNode, style: TreeStyle, photo: string | undef
   out.push(`<rect width="${num(n.w)}" height="${num(n.h)}" rx="${num(r)}" fill="${esc(fill)}"${n.placeholder ? ' fill-opacity="0.4"' : ''} stroke="${esc(stroke)}" stroke-width="${num(sw)}"${dash}/>`);
   if (n.person !== null) {
     const small = n.duplicateOf !== null;
-    const c = nodeContent(m, n.person, small ? n.w - 10 : n.w, n.h, small ? { ...style, fontSize: style.fontSize * 0.88 } : style, photo !== undefined && !small, measure);
+    const c = nodeContent(m, n.person, small ? n.w - 10 : n.w, n.h, small ? { ...style, fontSize: style.fontSize * 0.88 } : style, photo !== undefined && !small, measure, small ? '' : kin);
     if (c.photo && photo !== undefined) {
       const id = `clip-${n.key.replace(/[^\w-]/g, '-')}`;
       const box = `x="${num(c.photo.x)}" y="${num(c.photo.y)}" width="${num(c.photo.w)}" height="${num(c.photo.h)}"`;
@@ -400,7 +404,9 @@ export function renderTreeSvg(m: Model, layout: TreeLayout, style: TreeStyle, ph
     else marks.push(textEl(String(year), cx, layout.direction === 'up' ? cy + small + 2 : cy - 4, small, style.mutedText, ' text-anchor="middle"'));
   }
   out.push('</g>');
-  for (const n of layout.nodes) out.push(treeNode(m, n, style, n.person === null ? undefined : photos?.get(n.person), measure));
+  const root = style.kinship ? layout.nodes.find((n) => n.role === 'root')?.person ?? null : null;
+  const kin = root === null ? null : makeKinship(m, root);
+  for (const n of layout.nodes) out.push(treeNode(m, n, style, n.person === null ? undefined : photos?.get(n.person), measure, n.person === null || n.person === root ? '' : (kin?.(n.person)?.term ?? '')));
   out.push('<g class="marks">', ...marks, '</g>');
   const badge = (x: number, y: number, t: string): string => {
     const w = Math.max(16, measure(t, small) + 8);

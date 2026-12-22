@@ -324,6 +324,8 @@ class Walker {
     const refs = new Map<number, number>();
     const via = new Map<number, number>();
     const opened = new Set<string>();
+    /** The row with the parents somebody was born to. */
+    const home = new Map<N, Unit>();
     const minGen = o.up === null ? -Infinity : -o.up;
     const maxGen = o.down === null ? Infinity : o.down;
     const ok = (p: number | null): p is number => p !== null && m.persons.has(p) && (allowed === null || p === o.root || allowed.has(p));
@@ -348,16 +350,43 @@ class Walker {
       unit.nodes.push(node);
       unit.entry = node;
       node.under.add(pair.key);
+      if (!c.adopted && !node.dup) home.set(node, owner.unit);
       return { node, adopted: c.adopted, pair };
     };
 
-    const openUp = (n: N): void => {
+    /** Adoptions by a step-parent: the line starts from the card next to the parent, not from a second one. */
+    const late = new Map<string, N[]>();
+    const hang = (owner: N, pair: Pair, kids: readonly N[]): void => {
+      let fam = owner.unit.fams.find((f) => f.pair === pair);
+      if (!fam) { fam = { owner, partner: null, pair, kids: [], unit: owner.unit }; owner.unit.fams.push(fam); }
+      for (const node of kids) { node.under.add(pair.key); fam.kids.push({ node, adopted: true, pair }); }
+    };
+    /** True when the adoptive parents are a parent drawn above and a spouse of theirs, drawn too or about to be. */
+    const byStepParent = (n: N, pair: Pair, people: readonly number[]): boolean => {
+      const unit = home.get(n);
+      if (!unit || !this.spouses || (o.kind !== 'all' && o.kind !== 'blood')) return false;
+      const there = unit.nodes.find((x) => !x.dup && people.length === 1 && x.person === people[0]);
+      if (there) {
+        if (sets.down(there.person) && !opened.has(pair.key)) late.set(pair.key, [...(late.get(pair.key) ?? []), n]); else hang(there, pair, [n]);
+        return true;
+      }
+      const soon = unit.nodes.some((x) => {
+        const [step, ...more] = people.filter((p) => p !== x.person);
+        return !x.dup && sets.down(x.person) && step !== undefined && more.length === 0 && !primary.has(step)
+          && m.pairsOf(x.person).some((q) => (q.husband === step || q.wife === step) && !opened.has(q.key) && !this.partnerHidden(q));
+      });
+      if (soon) late.set(pair.key, [...(late.get(pair.key) ?? []), n]);
+      return soon;
+    };
+
+    const openUp = (n: N, wait: boolean): void => {
       if (!sets.up(n.person) || n.gen - 1 < minGen) return;
       for (const { pair, child } of this.upLinks(n.person)) {
         if (n.under.has(pair.key)) continue;
         const shown = (p: number | null): p is number => ok(p) && (this.spouses || this.bloodSpouse(p) || child.adopted);
         const people = [pair.husband, pair.wife].filter(shown);
         if (people.length === 0) continue;
+        if (wait && child.adopted && byStepParent(n, pair, people)) continue;
         // a family that shows all its children already holds this one there
         const full = people.some((p) => sets.down(p));
         if (full && opened.has(pair.key)) continue;
@@ -367,6 +396,7 @@ class Walker {
         opened.add(pair.key);
         const unit = newUnit(n.gen - 1);
         for (const p of people) unit.nodes.push(newNode(p, unit, n.person, n.side ?? (n.person === o.root ? (p === pair.husband ? 'father' : 'mother') : null)));
+        if (!child.adopted) home.set(n, unit);
         const owner = unit.nodes.find((x) => sets.down(x.person)) ?? unit.nodes[0]!;
         const fam: Fam = { owner, partner: unit.nodes.find((x) => x !== owner) ?? null, pair, kids: [], unit };
         unit.fams.push(fam);
@@ -387,12 +417,14 @@ class Walker {
       const plans = m.pairsOf(n.person).filter((p) => !opened.has(p.key)).map((pair) => {
         const other = pair.husband === n.person ? pair.wife : pair.husband;
         const partner = this.spouses && ok(other) && !this.partnerHidden(pair) ? other : null;
-        const kids = n.gen + 1 > maxGen ? [] : this.kidsOf(pair).filter((c) => ok(c.person));
-        return { pair, partner, kids };
-      }).filter((p) => p.partner !== null || p.kids.length > 0);
+        const all = n.gen + 1 > maxGen ? [] : this.kidsOf(pair).filter((c) => ok(c.person));
+        const below = all.filter((c) => c.adopted).map((c) => primary.get(c.person)).filter((x): x is N => x !== undefined && home.get(x) === unit);
+        const kids = all.filter((c) => !below.some((x) => x.person === c.person));
+        return { pair, partner, kids, below };
+      }).filter((p) => p.partner !== null || p.kids.length > 0 || p.below.length > 0);
       const partners = plans.filter((p) => p.partner !== null).length;
       let single: Fam | null = null;
-      for (const { pair, partner, kids } of plans) {
+      for (const { pair, partner, kids, below } of plans) {
         opened.add(pair.key);
         let fam: Fam;
         if (partner === null) {
@@ -403,6 +435,11 @@ class Walker {
           const p = newNode(partner, unit, n.person, n.side);
           fam = { owner: n, partner: p, pair, kids: [], unit };
           unit.fams.push(fam);
+          // whose own families are not followed still keeps the line to those adopted alone
+          if (!p.dup && !sets.down(partner)) for (const q of m.pairsOf(partner)) {
+            const alone = q.key === pair.key ? undefined : late.get(q.key);
+            if (alone) hang(p, q, alone.filter((x) => home.get(x) === unit));
+          }
           // one spouse: man on the left; several: the first on the left, the others on the right in marriage order
           const alone = unit.nodes.length === 1;
           const left = alone ? partners > 1 || m.persons.get(n.person)?.sex === 2 : unit.nodes[0] === n;
@@ -414,18 +451,25 @@ class Walker {
           n.downInfo = { branch: key, collapsed: collapsed.has(key), what: 'children', near: all.length, kids: all, pairs: [...(n.downInfo?.pairs ?? []), pair.key] };
         }
         if (!collapsed.has(key)) for (const c of kids) fam.kids.push(newKid(c, pair, n, n.side));
+        for (const node of below) { node.under.add(pair.key); fam.kids.push({ node, adopted: true, pair }); }
       }
     };
 
     const ru = newUnit(0);
     const root = newNode(o.root, ru, o.root, null);
     ru.nodes.push(root);
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i]!;
-      if (n.dup) continue;
-      openUp(n);
-      openDown(n);
-    }
+    let i = 0;
+    const open = (): void => {
+      for (; i < nodes.length; i++) {
+        const n = nodes[i]!;
+        if (n.dup) continue;
+        openUp(n, true);
+        openDown(n);
+      }
+    };
+    open();
+    // whoever did not turn up next to the parent after all is drawn apart
+    for (const n of new Set([...late.values()].flat())) { openUp(n, false); open(); }
     return { root, nodes, units, primary, via };
   }
 }
@@ -592,7 +636,7 @@ function sequence(scene: Scene, nested: boolean): Unit[] {
     else ups.forEach((x, k) => (k < ups.length / 2 ? lefts : rights).push(x));
 
     const own = (): void => {
-      let kids = familiesInOrder(u).flatMap((f) => f.kids.map((k) => k.node));
+      let kids = [...new Set(familiesInOrder(u).flatMap((f) => f.kids.map((k) => k.node)))];
       if (hole && place !== 'around') { kids = kids.filter((k) => k !== hole); if (place === 'left') kids.push(hole); else kids.unshift(hole); }
       const half = Math.floor(kids.length / 2);
       kids.forEach((k, i) => {
@@ -627,7 +671,8 @@ function layeredLayout(scene: Scene, size: NodeSize, nested: boolean): number {
   const seq = sequence(scene, nested);
   for (const u of seq) placeChain(u, size.coupleGap);
   const parentOf = new Map<N, Fam>();
-  for (const u of seq) for (const f of u.fams) for (const k of f.kids) parentOf.set(k.node, f);
+  // a child adopted by a step-parent hangs from two families of one row; the first one places it
+  for (const u of seq) for (const f of u.fams) for (const k of f.kids) if (!parentOf.has(k.node)) parentOf.set(k.node, f);
   const rows = new Map<number, Seg[]>();
   for (const unit of seq) {
     let r = rows.get(unit.gen);
@@ -655,7 +700,8 @@ function layeredLayout(scene: Scene, size: NodeSize, nested: boolean): number {
   const ties: Tie[] = [];
   for (const g of segs) if (g.from === 0) for (const f of familiesInOrder(g.unit)) {
     const u = g.unit;
-    const kids = f.kids.map((k) => where.get(k.node)!).sort((a, b) => a.u - b.u);
+    const kids = f.kids.filter((k) => parentOf.get(k.node) === f).map((k) => where.get(k.node)!).sort((a, b) => a.u - b.u);
+    if (kids.length === 0) continue;
     const i = u.nodes.indexOf(f.owner);
     const j = f.partner ? u.nodes.indexOf(f.partner) : i;
     // the same gap as in anchorOf
