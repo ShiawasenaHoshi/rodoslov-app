@@ -12,6 +12,7 @@ import { EVENT_TYPE_NAMES } from '../model/schema-names.ts';
 import { canonicalSurname, makeSearch, normalize } from '../model/search.ts';
 import type { Search } from '../model/search.ts';
 import { anniversaries } from '../model/stats.ts';
+import { preview } from './preview.ts';
 import { misfit, TOOLS } from './tools.ts';
 
 /** Starts the title of every edit made through the tools, so the history tells them from the user's own. */
@@ -23,6 +24,8 @@ export interface AssistantHost {
   canEdit(): boolean;
   /** The user has a half-filled card on screen. */
   busy(): boolean;
+  /** Asks the user in the window, every time. Throws a Refusal unless the answer is yes. */
+  confirm(question: string, detail: string): Promise<void>;
   apply(summary: string, edits: Edit[]): Promise<Record<string, string>>;
   undo(): Promise<void>;
   save(): Promise<void>;
@@ -299,6 +302,11 @@ function addPerson(m: Model, a: Args): Change {
     done: (now, refs) => `Добавлено.\n${record(now, T.Person, now.meta(refs[key]!)!.recId)}${twin === undefined ? '' : `\nВнимание: человек с таким же именем уже был: ${person(m, twin)}. Если это он, отмените добавление через undo_last.`}`,
   };
 }
+function descends(m: Model, who: number, from: number): boolean {
+  const seen = new Set([from]);
+  for (const p of seen) for (const c of m.children(p)) { if (c === who) return true; seen.add(c); }
+  return false;
+}
 function updatePerson(m: Model, a: Args): Change {
   const id = findPerson(m, a.id);
   const guid = m.guidOf(T.Person, id)!;
@@ -307,7 +315,10 @@ function updatePerson(m: Model, a: Args): Change {
   setPerson(m, d, guid, id, a);
   for (const which of ['father', 'mother'] as const) {
     const k = `${which}_id`;
-    if (given(a, k)) d.edits.push({ op: 'setParent', child: guid, which, parent: words(a, k) ? m.guidOf(T.Person, findPerson(m, a[k]))! : null });
+    if (!given(a, k)) continue;
+    const parent = words(a, k) ? findPerson(m, a[k]) : null;
+    if (parent !== null && descends(m, parent, id)) no(`${person(m, parent)} — потомок этого человека, родителем он быть не может.`);
+    d.edits.push({ op: 'setParent', child: guid, which, parent: parent === null ? null : m.guidOf(T.Person, parent)! });
   }
   return { summary: `правка человека — ${m.fullName(id)}`, edits: d.edits, done: (now) => `Изменено.\n${record(now, T.Person, now.meta(guid)!.recId)}` };
 }
@@ -396,7 +407,7 @@ function answer(m: Model, h: AssistantHost, tool: string, a: Args): string {
       const main = m.layer.persons.find((p) => p.meta.favorite)?.meta.recId;
       const L = m.layer;
       return [`Файл: ${f.name}, ${f.dirty ? 'есть несохранённые правки' : 'всё сохранено'}`, `Людей ${m.persons.size}, событий ${m.events.size}, мест ${L.places.length}, источников ${L.sources.length}, документов ${L.documents.length}, родов ${L.clans.length}, задач ${L.tasks.length}`,
-        ...(main === undefined ? [] : [`Отмечен звёздочкой: ${person(m, main)}`]), h.canEdit() ? 'Правки разрешены.' : 'Доступ только для чтения.'].join('\n');
+        ...(main === undefined ? [] : [`Отмечен звёздочкой: ${person(m, main)}`]), h.canEdit() ? 'Правки разрешены, каждую пользователь подтверждает в окне Родослова.' : 'Доступ только для чтения.'].join('\n');
     }
     case 'search_tree': return page(searchOf(m)(String(a.query), 1000), a, (x) => `${KINDS[x.table]}: ${x.title}${x.subtitle && x.table !== T.Place ? ` (${x.subtitle})` : ''} ${ref(m, x.table, x.id)}`, 'Ничего не найдено.');
     case 'get_record': { const r = find(m, a.id); return record(m, r.table, r.id); }
@@ -427,16 +438,18 @@ export async function callTool(h: AssistantHost, name: string, args: unknown): P
   if (tool.kind === 'read') return cut(answer(h.model(), h, name, a));
   if (!h.canEdit()) no('Правки помощнику не разрешены. Их включает пользователь в Родослове: Настройки → Помощник.');
   if (h.busy()) no('В Родослове открыто окно с недописанным текстом. Попросите пользователя сохранить или закрыть его и повторите.');
-  if (name === 'save_file') { if (!h.file().dirty) return 'Сохранять нечего: правок нет.'; await h.save(); return 'Файл сохранён.'; }
+  if (name === 'save_file') { if (!h.file().dirty) return 'Сохранять нечего: правок нет.'; await h.confirm('Помощник просит сохранить файл. Сохранить?', `${h.file().name}: в файл попадут все несохранённые правки, и ваши тоже.`); await h.save(); return 'Файл сохранён.'; }
   if (name === 'undo_last') {
     const last = h.file().undo;
     if (!last?.startsWith(MARK)) return no(last ? `Последняя правка сделана не помощником («${last}»). Её можно отменить в самом Родослове.` : 'Отменять нечего.');
+    await h.confirm('Помощник просит отменить свою правку. Отменить?', last.slice(MARK.length));
     await h.undo();
     return `Отменено: ${last.slice(MARK.length)}.`;
   }
   const m = h.model();
   const change = CHANGES[name]!(m, a);
   if (change.edits.length === 0) no('Не указано, что менять.');
+  await h.confirm(name === 'delete_record' ? 'Помощник просит удалить запись. Удалить?' : 'Помощник просит изменить древо. Внести правку?', preview(m, change.edits));
   const refs = await h.apply(MARK + change.summary, change.edits);
   return cut(`${change.done(h.model(), refs)}\nПравка ещё не сохранена в файл.`);
 }

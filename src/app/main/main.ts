@@ -82,8 +82,8 @@ async function askSave(defaultPath: string, name: string, ext: string): Promise<
   const r = await dialog.showSaveDialog(win!, { defaultPath: join(dirname(defaultPath), diskName(basename(defaultPath))), filters: [{ name, extensions: [ext] }] });
   return r.canceled || !r.filePath ? null : r.filePath;
 }
-async function choose(message: string, detail: string, buttons: string[], cancelId: number): Promise<number> {
-  return (await dialog.showMessageBox(win!, { type: 'question', message, detail, buttons, defaultId: 0, cancelId })).response;
+async function choose(message: string, detail: string, buttons: string[], cancelId: number, signal?: AbortSignal): Promise<number> {
+  return (await dialog.showMessageBox(win!, { type: 'question', message, detail, buttons, defaultId: 0, cancelId, ...(signal ? { signal } : {}) })).response;
 }
 
 /** What to do with the open document before leaving it; null when the user decided to stay. Saves if asked to. */
@@ -350,22 +350,25 @@ function switchAssistant(): void {
   if (access() === 'off') { assistant?.close(); assistant = null; } else assistant ??= listenForAssistant(socketPath(), answerAssistant);
 }
 const tell = (news: AssistantNews): void => { win?.webContents.send('assistant', news); };
-function hostFor(d: OpenDocument): AssistantHost {
+function hostFor(d: OpenDocument, gone: AbortSignal): AssistantHost {
   const after = (state: DocState, text: string): void => { decorate(); tell({ state, text }); };
   return {
     model: () => d.model(),
     file: () => ({ name: basename(d.file), dirty: d.dirty, undo: d.lastEdit() }),
     canEdit: () => access() === 'edit',
     busy: () => cardOpen,
+    async confirm(question, detail) {
+      const n = deletions.get(d) ?? 0;
+      const end = AbortSignal.any([gone, AbortSignal.timeout(CONFIRM_WITHIN)]);
+      if (win?.isMinimized()) win.restore();
+      win?.show();
+      const yes = (await choose(question, n > 0 ? `${detail}\n\nС прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».` : detail, ['Нет', 'Да'], 0, end)) === 1;
+      if (end.aborted) throw new Refusal('Пользователь не ответил на вопрос в окне Родослова. Ничего не сделано.');
+      if (!yes) throw new Refusal('Пользователь ответил «Нет». Ничего не сделано.');
+    },
     async apply(summary, edits) { const { state, refs } = await d.apply({ summary, edits }, 'agent'); if (edits.some((e) => e.op === 'delete')) deletions.set(d, (deletions.get(d) ?? 0) + 1); after(state, summary); return refs; },
     async undo() { after(await d.undo(), 'Помощник отменил свою правку'); },
     async save() {
-      // text in the tree may talk the assistant into deleting: the file itself changes only with the user's word
-      const n = deletions.get(d) ?? 0;
-      if (n > 0) {
-        win?.show();
-        if ((await choose('Сохранить файл по просьбе помощника?', `С прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».`, ['Не сохранять', 'Сохранить'], 0)) === 0) throw new Refusal('Пользователь решил пока не сохранять.');
-      }
       deletions.delete(d);
       after(await d.save(), 'Помощник сохранил файл');
     },
@@ -375,17 +378,19 @@ function hostFor(d: OpenDocument): AssistantHost {
 /** Edits with deletions made by the assistant since the last save. */
 const deletions = new WeakMap<OpenDocument, number>();
 const ANSWER_WITHIN = 45_000;
-async function answerAssistant(tool: string, args: unknown): Promise<Answer> {
+/** A question nobody answers must not stay on the screen after the client has given up. */
+const CONFIRM_WITHIN = 120_000;
+async function answerAssistant(tool: string, args: unknown, gone: AbortSignal): Promise<Answer> {
   // just started by the assistant itself: the last file is still being opened
   while (!doc && Date.now() - started < 12_000) await new Promise((r) => setTimeout(r, 200));
   let state: 'waiting' | 'running' | 'late' = 'waiting';
   const run = queue.then(async (): Promise<Answer> => {
-    if (state === 'late') return { ok: false, text: '' };
+    if (state === 'late' || gone.aborted) return { ok: false, text: '' };
     state = 'running';
     try {
       if (access() === 'off') throw new Error('Помощник выключен в настройках Родослова.');
       if (!doc) throw new Error('В Родослове не открыт ни один файл. Попросите пользователя открыть древо.');
-      return { ok: true, text: await callTool(hostFor(doc), tool, args) };
+      return { ok: true, text: await callTool(hostFor(doc, gone), tool, args) };
     } catch (e) {
       if (process.env.RODOSLOV_DEBUG) console.error(e);
       return { ok: false, text: e instanceof Refusal ? e.message : errorRu(e) };

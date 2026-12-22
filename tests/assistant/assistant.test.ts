@@ -19,7 +19,7 @@ async function open(opts: { edit?: boolean; busy?: boolean } = {}) {
   const d = await OpenDocument.open(file);
   const shown: string[] = [];
   const h: AssistantHost = {
-    model: () => d.model(), file: () => ({ name: 'Pushkin.atdb', dirty: d.dirty, undo: d.lastEdit() }), canEdit: () => opts.edit ?? true, busy: () => opts.busy ?? false,
+    model: () => d.model(), file: () => ({ name: 'Pushkin.atdb', dirty: d.dirty, undo: d.lastEdit() }), canEdit: () => opts.edit ?? true, busy: () => opts.busy ?? false, confirm: async () => {},
     apply: async (summary, edits) => (await d.apply({ summary, edits })).refs, undo: async () => { await d.undo(); }, save: async () => { await d.save(); }, show: (_t, g) => { shown.push(g); },
   };
   const call = (name: string, args: object = {}) => callTool(h, name, args);

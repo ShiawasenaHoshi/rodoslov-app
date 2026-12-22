@@ -28,8 +28,11 @@ async function reach(): Promise<Socket> {
   return s;
 }
 /** One connection per call: nothing to restore after the app was closed and opened again. */
-async function ask(tool: string, args: unknown): Promise<{ ok: boolean; text: string }> {
+async function ask(tool: string, args: unknown, stop: AbortSignal): Promise<{ ok: boolean; text: string }> {
   const s = await reach();
+  // hanging up also takes the question to the user off the screen
+  stop.addEventListener('abort', () => s.destroy());
+  if (stop.aborted) s.destroy();
   return new Promise((ok, fail) => {
     let got = '';
     s.setEncoding('utf8');
@@ -41,8 +44,10 @@ async function ask(tool: string, args: unknown): Promise<{ ok: boolean; text: st
 }
 
 const send = (m: object): void => { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`); };
+const calls = new Map<string | number, AbortController>();
 interface Message { id?: string | number; method?: string; params?: Record<string, unknown> }
 async function handle({ id, method, params = {} }: Message): Promise<void> {
+  if (method === 'notifications/cancelled') calls.get(params.requestId as string | number)?.abort();
   // notifications and answers need no reply
   if (id === undefined || method === undefined) return;
   if (method === 'initialize') {
@@ -52,14 +57,18 @@ async function handle({ id, method, params = {} }: Message): Promise<void> {
   else if (method === 'tools/list') {
     send({ id, result: { tools: TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: jsonSchema(t.schema), annotations: { title: t.title, readOnlyHint: t.kind === 'read', destructiveHint: t.kind === 'delete', openWorldHint: false } })) } });
   } else if (method === 'tools/call') {
-    const r = await ask(String(params.name), params.arguments ?? {}).catch((e: Error) => ({ ok: false, text: e.message }));
-    send({ id, result: { content: [{ type: 'text', text: r.text }], isError: !r.ok } });
+    const stop = new AbortController();
+    calls.set(id, stop);
+    const r = await ask(String(params.name), params.arguments ?? {}, stop.signal).catch((e: Error) => ({ ok: false, text: e.message }));
+    calls.delete(id);
+    if (!stop.signal.aborted) send({ id, result: { content: [{ type: 'text', text: r.text }], isError: !r.ok } });
   } else send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
 }
 const pending = new Set<Promise<void>>();
 createInterface({ input: process.stdin }).on('line', (line) => {
   let m: Message;
   try { m = JSON.parse(line) as Message; } catch { send({ id: null, error: { code: -32700, message: 'Parse error' } }); return; }
+  if (typeof m !== 'object' || m === null || Array.isArray(m)) { send({ id: null, error: { code: -32600, message: 'Invalid Request' } }); return; }
   const p = handle(m).finally(() => pending.delete(p));
   pending.add(p);
 }).on('close', () => { void Promise.allSettled(pending).then(() => process.exit(0)); });

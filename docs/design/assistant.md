@@ -17,14 +17,16 @@ Why through the window and not the file: one writer, one lock, one undo history,
 
 - Off by default. Settings → Помощник: off, answers only, answers and edits. The app enforces this, not the client.
 - An edit is one journal operation titled «Помощник: …». `undo_last` takes back only such operations.
+- Before every edit, undo and save the app asks the user in its own window, with «Нет» as the default, and lists what will
+  change (`src/assistant/preview.ts`). The list comes from the edits, not from the model's words. No answer in time, or a
+  client that hung up or cancelled, counts as a no.
 - Edits stay unsaved until the user saves or asks for `save_file`; the first save keeps a `.bak` as always.
 - Edits are refused while any form has typed but unsaved text. Other open dialogs are closed by an edit: they hold old data.
-- If the assistant has deleted anything since the last save, `save_file` asks the user in the window first. Its edits
-  carry `actor = 'agent'` in the journal.
+- If the assistant has deleted anything since the last save, the question before `save_file` says so. Its edits carry `actor = 'agent'` in the journal.
 - Calls go through the same queue as the window's. A call that waits over 45 s behind a question on the screen is
   dropped, and is not carried out later.
 - "Only on an explicit request" is in every editing tool's description and in the instructions; that part is up to the
-  model. The client's own approval prompt and the setting above are the hard limits.
+  model. The question in the window and the setting above are the hard limits.
 - Whatever the assistant reads goes to the client's servers, living people included. The settings say so.
 
 «Подключить к Claude» adds a `rodoslov` entry to `claude_desktop_config.json` and keeps a copy of the previous file in

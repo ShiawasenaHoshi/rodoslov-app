@@ -53,6 +53,13 @@ test('off by default, then reads, then edits in front of the user', async () => 
   expect(await call('add_person', { name: 'Проба' })).toMatchObject({ error: true });
 
   await access('Отвечает и правит');
+  const answer = (n: number) => app.evaluate(({ dialog }, r) => { const g = globalThis as any; g.asked ??= []; dialog.showMessageBox = (async (_w: unknown, o: { message: string; detail: string; buttons: string[] }) => { g.asked.push(o); return { response: r, checkboxChecked: false }; }) as never; }, n);
+  const asked = () => app.evaluate(() => (globalThis as any).asked as { message: string; detail: string; buttons: string[] }[]);
+  await answer(0);
+  expect((await call('add_person', { surname: 'Пробный', name: 'Макар' })).text).toContain('«Нет»');
+  expect(await w.locator('.toolbar h1 small').innerText()).toContain('53');
+  expect(await asked()).toMatchObject([{ detail: 'Новый человек: Пробный Макар', buttons: ['Нет', 'Да'] }]);
+  await answer(1);
   const added = await call('add_person', { surname: 'Пробный', name: 'Макар' });
   expect(added).toMatchObject({ error: false });
   await expect.poll(() => w.locator('.toolbar h1 small').innerText()).toContain('54');
@@ -81,9 +88,9 @@ test('off by default, then reads, then edits in front of the user', async () => 
 
   // after a deletion the file is saved only with the user's word
   await call('delete_record', { id });
-  const answer = (n: number) => app.evaluate(({ dialog }, r) => { dialog.showMessageBox = (async () => ({ response: r, checkboxChecked: false })) as never; }, n);
   await answer(0);
-  expect((await call('save_file')).text).toContain('решил пока не сохранять');
+  expect((await call('save_file')).text).toContain('«Нет»');
+  expect((await asked()).at(-1)!.detail).toContain('помощник удалял записи, раз: 1');
   await answer(1);
   expect((await call('save_file')).text).toContain('сохранён');
   await expect.poll(() => w.locator('.file small').innerText()).toBe('сохранено');

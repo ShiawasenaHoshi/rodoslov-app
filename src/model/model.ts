@@ -44,7 +44,7 @@ export class Model {
   private readonly docs = new Map<string, DocumentLink[]>();
   private readonly cites = new Map<string, Citation[]>();
   private readonly tasks = new Map<string, TaskLink[]>();
-  private readonly roles = new Map<number, EventRole>();
+  readonly roles = new Map<number, EventRole>();
   private readonly places = new Map<number, GeneryLayer['places'][number]>();
   private readonly pairsOfPerson = new Map<number, Pair[]>();
   private readonly parentPairs = new Map<number, { pair: Pair; child: PairChild }[]>();

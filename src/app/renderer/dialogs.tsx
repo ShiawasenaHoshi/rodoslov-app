@@ -64,7 +64,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     <Row label="При запуске"><Check value={setting('reopen', true)} onChange={(v) => setSetting('reopen', v)}>Открывать последний файл</Check></Row>
     <Row label="Помощник"><Segmented label="Помощник" value={access} options={[['off', 'Выключен'], ['read', 'Отвечает'], ['edit', 'Отвечает и правит']]} onChange={(v) => setSetting('assistant', v)} /></Row>
     {access !== 'off' && <Row label=""><div className="assistant">
-      <p className="muted small">Claude на этом компьютере сможет читать открытое древо{access === 'edit' ? ' и менять его, когда вы об этом попросите. Правки видны сразу, их можно отменить, в файл они попадают после сохранения' : ''}. Всё, что он прочитает, в том числе о живых людях, уходит в интернет на серверы Claude.</p>
+      <p className="muted small">Подключённый помощник, например Claude, сможет читать открытое древо{access === 'edit' ? ' и предлагать правки. Перед каждой Родослов покажет, что изменится, и спросит вас. Внесённое можно отменить, в файл оно попадает после сохранения' : ''}. Всё, что помощник прочитает, в том числе о живых людях, уходит в интернет на серверы его разработчика.</p>
       <Btn onClick={() => void attempt(() => bridge.connectClaude()).then((r) => { if (r !== null) toast('Готово. Закройте Claude полностью и откройте снова.'); })}>Подключить к Claude</Btn>
     </div></Row>}
   </Dialog>;
