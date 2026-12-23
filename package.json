@@ -13,7 +13,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:ui": "node scripts/build-app.mjs && vitest run --mode ui --passWithNoTests tests/ui",
+    "test:ui": "install-electron && node scripts/build-app.mjs && vitest run --mode ui --passWithNoTests tests/ui",
     "typecheck": "tsc -p tsconfig.json",
     "cli": "node src/cli/main.ts",
     "build": "node scripts/build-app.mjs",
