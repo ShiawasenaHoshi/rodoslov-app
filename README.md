@@ -1,6 +1,6 @@
 # Родослов
 
-Offline app for family trees, for macOS and Windows. It opens `.atdb` files, edits them and saves back into the
+Offline app for family trees, for macOS, Windows and Linux. It opens `.atdb` files, edits them and saves back into the
 same file, so another program for this format can work on the same tree (not at the same time: Rodoslov respects its
 `.~lock`).
 No network, no accounts.
@@ -20,14 +20,20 @@ Settings → Помощник, see [docs/design/assistant.md](docs/design/assist
     npm run dist         # release/mac-arm64/Родослов.app and a .dmg, not notarized
     npm run dist:release # the same, signed with a Developer ID and notarized (needs the notarytool profile `rodoslov`)
     npm run dist:win     # on Windows: release/Rodoslov-Setup-<version>-x64.exe, installs for the current user
+    npm run dist:linux   # on Linux: release/Rodoslov-<version>-amd64.deb and -x86_64.AppImage
     npm test             # core and model
     npm run test:ui      # drives the real window with Playwright
     npm run typecheck
 
-Needs Node 24 or newer and macOS on Apple silicon or 64-bit Windows 10/11. Released Mac builds are signed
+Needs Node 24 or newer and macOS on Apple silicon, 64-bit Windows 10/11 or 64-bit (x86-64) Linux. Released Mac builds are signed
 with a Developer ID and notarized by Apple. The Windows installer is not signed:
-SmartScreen asks once («Подробнее» → «Выполнить в любом случае»). `.github/workflows/windows.yml` runs the tests on
-Windows, builds the installer, installs it and tries the installed app.
+SmartScreen asks once («Подробнее» → «Выполнить в любом случае»). On Linux take the `.deb` for Debian, Ubuntu and
+their relatives; the `.AppImage` runs elsewhere without installing (the assistant connects only to the `.deb`).
+`.github/workflows/windows.yml` and `linux.yml` run the tests on those systems, build the packages, install them and try
+the installed app.
+
+A release carries the files of all three systems. Make a draft release with the Mac image from `dist:release`, then push
+its tag: the two workflows add the Windows and Linux packages once their tests pass. Publish the draft after that.
 
 ## Tests
 

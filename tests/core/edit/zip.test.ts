@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import { expect, it } from 'vitest';
 import yazl from 'yazl';
 import { claudeConfigs } from '../../../src/app/main/assistant-clients.ts';
+import { defaultUserData } from '../../../src/assistant/socket-path.ts';
 import { pack, unpack } from '../../../src/core/edit/zip.ts';
 import { diskName } from '../../../src/core/platform.ts';
 import { sameFile } from '../../../src/core/workspace/export.ts';
@@ -79,4 +80,13 @@ it('finds the settings of both kinds of Claude on Windows', async () => {
   expect(claudeConfigs(dir, env, 'win32')).toEqual([packaged]);
   mkdirSync(dirname(plain), { recursive: true });
   expect(claudeConfigs(dir, env, 'win32')).toEqual([plain, packaged]);
+});
+
+it('keeps to the settings folder of the system', () => {
+  expect(claudeConfigs('/h', {}, 'linux')).toEqual([join('/h', '.config/Claude/claude_desktop_config.json')]);
+  expect(claudeConfigs('/h', { XDG_CONFIG_HOME: '/x' }, 'linux')).toEqual([join('/x', 'Claude/claude_desktop_config.json')]);
+  expect(claudeConfigs('/h', {}, 'darwin')).toEqual([join('/h', 'Library/Application Support/Claude/claude_desktop_config.json')]);
+  expect(defaultUserData('/h', {}, 'linux')).toBe(join('/h', '.config/Родослов'));
+  expect(defaultUserData('/h', { XDG_CONFIG_HOME: '/x' }, 'linux')).toBe(join('/x', 'Родослов'));
+  expect(defaultUserData('/h', {}, 'darwin')).toBe(join('/h', 'Library/Application Support/Родослов'));
 });

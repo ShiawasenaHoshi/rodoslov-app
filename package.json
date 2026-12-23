@@ -1,7 +1,8 @@
 {
   "name": "rodoslov",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "license": "MIT",
+  "homepage": "https://github.com/ShiawasenaHoshi/rodoslov-app",
   "private": true,
   "type": "module",
   "engines": {
@@ -19,7 +20,8 @@
     "app": "node scripts/build-app.mjs && electron .",
     "dist": "node scripts/build-app.mjs && electron-builder --mac --publish never",
     "dist:release": "node scripts/build-app.mjs && APPLE_KEYCHAIN_PROFILE=rodoslov electron-builder --mac --publish never -c.forceCodeSigning=true -c.mac.notarize=true",
-    "dist:win": "node scripts/build-app.mjs && electron-builder --win --publish never"
+    "dist:win": "node scripts/build-app.mjs && electron-builder --win --publish never",
+    "dist:linux": "node scripts/build-app.mjs && electron-builder --linux --publish never"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

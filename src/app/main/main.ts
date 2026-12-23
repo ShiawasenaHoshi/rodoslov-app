@@ -5,7 +5,7 @@ import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'nod
 import type { Server } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep as sepPath } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { callTool, Refusal } from '../../assistant/assistant.ts';
 import type { AssistantHost } from '../../assistant/assistant.ts';
 import { socketFor } from '../../assistant/socket-path.ts';
@@ -192,6 +192,8 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
   async connectAssistant(client) {
     if (!app.isPackaged) throw new Error('Подключить можно только собранное приложение.');
     if (/^\/Volumes\/|\/AppTranslocation\//.test(process.execPath)) throw new Error('Сначала перенесите «Родослов» в папку «Программы» и откройте его оттуда.');
+    // an AppImage runs from a folder that is gone when it closes, so there is no lasting path to give away
+    if (process.env.APPIMAGE) throw new Error('Помощника можно подключить только к установленной программе. Поставьте «Родослов» из файла .deb и нажмите кнопку снова.');
     if (client === 'gemini') {
       if (!isMac || !hasGemini(homedir())) throw new Error('На этом компьютере не нашлась программа Gemini. Установите её с сайта gemini.google, откройте один раз и нажмите кнопку снова.');
       await readyGemini();
@@ -479,9 +481,13 @@ app.on('open-file', (e, path) => {
 });
 const treeIn = (args: readonly string[], cwd: string): string | null => {
   const arg = args.find((a) => a.toLowerCase().endsWith('.atdb'));
-  return arg && existsSync(resolve(cwd, arg)) ? resolve(cwd, arg) : null;
+  if (!arg) return null;
+  // file managers on Linux hand over file:// addresses
+  let path: string;
+  try { path = arg.startsWith('file://') ? fileURLToPath(arg) : resolve(cwd, arg); } catch { return null; }
+  return existsSync(path) ? path : null;
 };
-// Windows starts the program once more for every file opened from a folder
+// Windows and Linux start the program once more for every file opened from a folder
 app.on('second-instance', (_e, argv, cwd) => {
   const f = treeIn(argv.slice(1), cwd);
   if (win?.isMinimized()) win.restore();

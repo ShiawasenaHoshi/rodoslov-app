@@ -12,7 +12,8 @@ export interface ServerEntry { command: string; args: string[]; env?: Record<str
  */
 export function claudeConfigs(home: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
   const name = 'claude_desktop_config.json';
-  if (platform !== 'win32') return [join(home, 'Library/Application Support/Claude', name)];
+  if (platform === 'darwin') return [join(home, 'Library/Application Support/Claude', name)];
+  if (platform !== 'win32') return [join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude', name)];
   const packages = join(env.LOCALAPPDATA ?? join(home, 'AppData/Local'), 'Packages');
   const packaged = (existsSync(packages) ? readdirSync(packages) : []).filter((p) => /^(Anthropic\.)?Claude_/i.test(p)).map((p) => join(packages, p, 'LocalCache/Roaming/Claude', name));
   const plain = join(env.APPDATA ?? join(home, 'AppData/Roaming'), 'Claude', name);

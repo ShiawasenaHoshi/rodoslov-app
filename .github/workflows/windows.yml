@@ -1,6 +1,6 @@
 name: Windows
 on:
-  push: { branches: [main, 'ci/**'] }
+  push: { branches: [main, 'ci/**'], tags: ['v*'] }
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
@@ -23,7 +23,7 @@ jobs:
         run: npm run dist:win
       - name: Install and run
         if: ${{ !cancelled() }}
-        run: node scripts/smoke-win.mjs
+        run: node scripts/smoke.mjs
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: ${{ !cancelled() }}
         with:
@@ -32,3 +32,15 @@ jobs:
           path: |
             release/*.exe
             smoke/
+
+  # a pushed tag adds the tested packages to its release, which must exist already (a draft will do)
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows, path: files }
+      - run: gh release upload "$GITHUB_REF_NAME" files/release/*.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env: { GH_TOKEN: '${{ github.token }}' }

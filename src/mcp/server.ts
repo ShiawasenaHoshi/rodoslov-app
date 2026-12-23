@@ -17,7 +17,7 @@ async function reach(): Promise<Socket> {
   if (s) return s;
   // this process runs on the app's own executable; on a Mac the bundle is three levels up
   const bundle = /^(.*\.app)\/Contents\/MacOS\//.exec(process.execPath)?.[1];
-  const exe = process.platform === 'win32' && !/^(node|electron)\.exe$/i.test(basename(process.execPath));
+  const exe = process.platform !== 'darwin' && !/^(node|electron)(\.exe)?$/i.test(basename(process.execPath));
   if (exe || (bundle && !bundle.includes('/node_modules/'))) {
     const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
     const child = exe ? spawn(process.execPath, [], { env, stdio: 'ignore', detached: true }) : spawn('/usr/bin/open', ['-g', bundle!], { env, stdio: 'ignore' });
