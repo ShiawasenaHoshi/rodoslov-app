@@ -154,10 +154,16 @@ const addRole = db.prepare('INSERT INTO EventRoles (id, et_id, maxcount, ord, ro
 for (const r of ROLES) addRole.run(...Array.from({ length: 6 }, (_, i) => r[i] ?? null));
 addFields(false);
 
+// a later version of the format may look for them by name
+const TRIGGER_NAMES: Record<string, string> = {
+  DocumentDetails: 'DD', Documents: 'D', EventDetails: 'ED', EventRoles: 'ER', EventTypes: 'ET', Events: 'E', Families: 'Fam',
+  Fields: 'F', Persons: 'P', Places: 'Pl', SourceDetails: 'SD', Sources: 'S', TaskDetails: 'TD', Tasks: 'T',
+};
 // from here on every new object gets its Recs row, and loses it when deleted
 for (const [table, code] of Object.entries(OBJECTS)) {
-  db.exec(`CREATE TRIGGER t${table}_ai AFTER INSERT ON ${table} BEGIN INSERT INTO Recs (rec_table, rec_id) VALUES (${code}, new.id); END`);
-  db.exec(`CREATE TRIGGER t${table}_ad AFTER DELETE ON ${table} BEGIN DELETE FROM Recs WHERE rec_table = ${code} AND rec_id = old.id; END`);
+  const t = TRIGGER_NAMES[table]!;
+  db.exec(`CREATE TRIGGER t${t}_ai AFTER INSERT ON ${table} BEGIN INSERT INTO Recs (rec_table, rec_id) VALUES (${code}, new.id); END`);
+  db.exec(`CREATE TRIGGER t${t}_ad AFTER DELETE ON ${table} BEGIN DELETE FROM Recs WHERE rec_table = ${code} AND rec_id = old.id; END`);
 }
 addFields(true);
 db.exec(`INSERT INTO EventTypes (id, ord) VALUES (${RESERVED}, 0); INSERT INTO EventRoles (id) VALUES (${RESERVED});

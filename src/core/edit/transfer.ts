@@ -14,6 +14,7 @@ import { checkParticipation } from '../workspace/ops-event.ts';
 import { WorkspaceError } from '../workspace/errors.ts';
 import { pathKey } from '../../model/paths.ts';
 import { documentPath, saveCopyAs } from './files.ts';
+import type { Listings } from './files.ts';
 
 type Row = Record<string, SQLInputValue>;
 
@@ -107,6 +108,14 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
         return Number(db.prepare(sql).run(...names.map((n) => row[n]!)).lastInsertRowid);
       };
       const groupBase = Number((db.prepare('SELECT COALESCE(MAX(group_id), 0) AS n FROM Places').get() as { n: number }).n);
+      // «the same place» groups: one that has a place here already goes on under its number here
+      const groups = new Map<number, number>();
+      for (const p of all('SELECT id, group_id FROM Places WHERE group_id IS NOT NULL ORDER BY id')) {
+        const rec = recs.get(`${RecTable.Place}:${p.id}`);
+        const have = rec && mine.get(`${RecTable.Place}:${Buffer.from(rec.guid as Uint8Array).toString('hex').toUpperCase()}`);
+        const here = have === undefined ? null : (db.prepare('SELECT group_id FROM Places WHERE id = ?').get(have) as { group_id: number | null }).group_id;
+        if (here !== null && !groups.has(Number(p.group_id))) groups.set(Number(p.group_id), here);
+      }
       for (const [table, code] of OBJECTS) {
         let pending = all(`SELECT * FROM ${table} ORDER BY id`);
         while (pending.length > 0) {
@@ -136,7 +145,7 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
               if (m === undefined) continue;
               row.rec_id = m;
             }
-            if (row.group_id != null) row.group_id = Number(row.group_id) + groupBase;
+            if (row.group_id != null) row.group_id = groups.get(Number(row.group_id)) ?? Number(row.group_id) + groupBase;
             if (table === 'EventDetails' && db.prepare('SELECT 1 AS ok FROM EventDetails WHERE p_id = ? AND e_id = ?').get(row.p_id!, row.e_id!)) continue;
             if (table === 'EventDetails' && !(newPerson && newEvent)) {
               // both trees grew: the row takes its place among ours, and a taken role stays ours
@@ -178,9 +187,10 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
       for (const e of placed) repositionEvent(db, e);
     });
     const missingFiles: string[] = [];
+    const seen: Listings = new Map();
     for (const d of newDocs) {
-      const from = documentPath(otherFile, d.from);
-      const to = documentPath(currentFile, d.to);
+      const from = documentPath(otherFile, d.from, seen);
+      const to = documentPath(currentFile, d.to, seen);
       if (!from || !to || !existsSync(from)) { missingFiles.push(d.to); continue; }
       if (existsSync(to)) { if (!(await sameContent(from, to))) missingFiles.push(d.to); continue; }
       await mkdir(dirname(to), { recursive: true });
@@ -208,16 +218,17 @@ async function freeNames(ws: Workspace, other: DatabaseSync, currentFile: string
   const theirs = docs(other);
   const used = new Set([...taken, ...theirs.map((d) => pathKey(d.path))]);
   const out = new Map<string, string>();
+  const seen: Listings = new Map();
   for (const { path, guid } of theirs) {
     if (known.has(guid) || out.has(path)) continue;
-    const from = documentPath(otherFile, path);
-    const to = documentPath(currentFile, path);
+    const from = documentPath(otherFile, path, seen);
+    const to = documentPath(currentFile, path, seen);
     if (!from || !to || (!taken.has(pathKey(path)) && !existsSync(to))) continue;
     if (existsSync(from) && existsSync(to) && (await sameContent(from, to))) continue;
     const ext = extname(path);
     const stem = path.slice(0, path.length - ext.length);
     let name = '';
-    for (let n = 2; name === '' || used.has(pathKey(name)) || existsSync(documentPath(currentFile, name)!); n++) name = `${stem} (${n})${ext}`;
+    for (let n = 2; name === '' || used.has(pathKey(name)) || existsSync(documentPath(currentFile, name, seen)!); n++) name = `${stem} (${n})${ext}`;
     used.add(pathKey(name));
     out.set(path, name);
   }

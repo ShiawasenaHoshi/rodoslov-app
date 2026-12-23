@@ -218,8 +218,10 @@ export function CardDialog({ table, guid, prefill = {}, onClose }: { table: numb
     }
     if (table === T.Event) {
       const kept = new Set(parts.filter((p) => p.person).map((p) => p.key));
-      const moved = (p: Part) => p.was && (p.was.role !== p.role || !p.person || !('id' in p.person) || p.person.id !== p.was.person);
+      const moved = (p: Part) => p.was && (!p.person || !('id' in p.person) || p.person.id !== p.was.person);
       if (id !== null) for (const p of m.participants(id)) { const now = parts.find((x) => x.key === p.meta.recId); if (!kept.has(p.meta.recId) || moved(now!)) d.edits.push({ op: 'leave', event: target, person: m.guidOf(T.Person, p.personId)! }); }
+      const recast = parts.filter((p) => p.was && !moved(p) && p.role !== p.was.role);
+      if (recast.length) d.edits.push({ op: 'roles', event: target, set: recast.map((p) => ({ person: m.guidOf(T.Person, p.was!.person)!, role: p.role })) });
       for (const p of parts) {
         if (!p.person) continue;
         if (!p.was || moved(p)) {

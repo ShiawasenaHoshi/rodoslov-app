@@ -47,6 +47,7 @@ export type Edit =
   | { op: 'meta'; target: Target; conf?: number; trust?: number; fav?: boolean }
   | { op: 'join'; ref?: string; event: Target; person: Target; role: number }
   | { op: 'leave'; event: Target; person: Target }
+  | { op: 'roles'; event: Target; set: { person: Target; role: number }[] }
   /** Father or mother through the child's Birth event, as Genery's person card does; null clears. */
   | { op: 'setParent'; child: Target; which: 'father' | 'mother'; parent: Target | null }
   | { op: 'link'; ref?: string; kind: LinkKind; from: Target; to: Target; frame?: Frame | null; main?: boolean }

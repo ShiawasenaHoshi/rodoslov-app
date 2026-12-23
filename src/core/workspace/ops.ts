@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { TEXT_FIELDS, USER_FIELD_MIN_ID, USER_TEXT_DATATYPE } from '../atdb/text-fields.ts';
 import { WorkspaceError } from './errors.ts';
-import { LOGGED_TABLES, editObject, guidBlob, owner } from './genery-write.ts';
+import { LOGGED_TABLES, crlf, editObject, guidBlob, owner } from './genery-write.ts';
 import { runOperation } from './workspace.ts';
 import type { Actor, OpRecord, Workspace } from './workspace.ts';
 
@@ -14,6 +14,7 @@ export function setText(
   args: { guid: string; fieldId: number; lang?: string | null; text: string | null; actor: Actor },
 ): OpRecord | null {
   const lang = args.lang ?? null;
+  const text = args.text === null ? null : crlf(args.text);
   return runOperation(
     ws,
     {
@@ -38,17 +39,17 @@ export function setText(
       if (rows.length > 1) throw new WorkspaceError(`object has ${rows.length} values for field ${args.fieldId}`);
       const existing = rows[0];
       let changes = 0;
-      if (args.text === null) {
+      if (text === null) {
         if (existing) changes = Number(db.prepare('DELETE FROM ValuesStr WHERE id = ?').run(existing.id).changes);
       } else if (existing) {
         changes = Number(
-          db.prepare('UPDATE ValuesStr SET vstr = ? WHERE id = ? AND vstr IS NOT ?').run(args.text, existing.id, args.text).changes,
+          db.prepare('UPDATE ValuesStr SET vstr = ? WHERE id = ? AND vstr IS NOT ?').run(text, existing.id, text).changes,
         );
       } else {
         changes = Number(
           db
             .prepare('INSERT INTO ValuesStr (f_id, rec_table, rec_id, lang, vstr) VALUES (?, ?, ?, ?, ?)')
-            .run(args.fieldId, o.recTable, o.recId, lang, args.text).changes,
+            .run(args.fieldId, o.recTable, o.recId, lang, text).changes,
         );
       }
       if (changes > 0) touchEdited(db, o.recTable, o.recId);

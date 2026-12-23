@@ -29,6 +29,9 @@ const fkey = (table: number, id: number, field: number): string => `${table}:${i
 const push = <K, V>(m: Map<K, V[]>, k: K, v: V): void => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
 const byOrd = <X>(f: (x: X) => number | null) => (a: X, b: X): number => (f(a) ?? 0) - (f(b) ?? 0);
 
+/** Files hold CR LF; everything above the file works with LF, and saving puts CR LF back. */
+const lines = (text: string | null): string => (text ?? '').replaceAll('\r\n', '\n');
+
 /** Indexed read-only view of a Genery file. Ids here are Genery's row ids, valid for one snapshot. */
 export class Model {
   readonly layer: GeneryLayer;
@@ -53,7 +56,7 @@ export class Model {
     this.layer = layer;
     const groups: { meta: RecMeta | null }[][] = [layer.persons, layer.events, layer.participations, layer.eventTypes, layer.eventRoles, layer.fields, layer.places, layer.sources, layer.citations, layer.documents, layer.documentLinks, layer.clans, layer.tasks, layer.taskLinks];
     for (const g of groups) for (const o of g) if (o.meta) { this.metaByGuid.set(o.meta.guid, o.meta); this.metaByRef.set(key(o.meta.recTable, o.meta.recId), o.meta); }
-    for (const v of layer.values) { const k = fkey(v.owner.recTable, v.owner.recId, v.fieldId); if (!this.values.has(k)) this.values.set(k, v); }
+    for (const v of layer.values) { const k = fkey(v.owner.recTable, v.owner.recId, v.fieldId); const was = this.values.get(k); if (!was || (was.kind === 'str' && was.lang !== null && v.kind === 'str' && v.lang === null)) this.values.set(k, v); }
     for (const p of layer.persons) this.persons.set(p.meta.recId, { id: p.meta.recId, guid: p.meta.guid, sex: p.sex, meta: p.meta });
     for (const e of layer.events) this.events.set(e.meta.recId, { id: e.meta.recId, guid: e.meta.guid, type: e.eventTypeId, meta: e.meta });
     for (const p of layer.participations) { push(this.partsByPerson, p.personId, p); push(this.partsByEvent, p.eventId, p); }
@@ -77,7 +80,7 @@ export class Model {
   metaOf(table: number, id: number): RecMeta | undefined { return this.metaByRef.get(key(table, id)); }
   guidOf(table: number, id: number): string | null { return this.metaOf(table, id)?.guid ?? null; }
   value(table: number, id: number, field: number): FieldValue | undefined { return this.values.get(fkey(table, id, field)); }
-  str(table: number, id: number, field: number): string { const v = this.value(table, id, field); return v?.kind === 'str' ? (v.text ?? '') : ''; }
+  str(table: number, id: number, field: number): string { const v = this.value(table, id, field); return v?.kind === 'str' ? lines(v.text) : ''; }
   num(table: number, id: number, field: number): number | null { const v = this.value(table, id, field); return v?.kind === 'num' ? v.num : null; }
   link(table: number, id: number, field: number): RecRef | null { const v = this.value(table, id, field); return v?.kind === 'link' ? v.link : null; }
   dateValue(table: number, id: number, field: number): DateValue | null { const v = this.value(table, id, field); return v?.kind === 'date' ? v : null; }
@@ -109,7 +112,7 @@ export class Model {
   fieldText(table: number, id: number, f: FieldDef): string {
     const v = this.value(table, id, f.id);
     if (!v) return '';
-    if (v.kind === 'str') return v.text ?? '';
+    if (v.kind === 'str') return lines(v.text);
     if (v.kind === 'date') return formatGeneryDate(toGDate(v));
     if (v.kind === 'num') return f.type === 'bool' ? (v.num ? 'да' : '') : f.type === 'coords' ? `${v.num}, ${v.num2}` : String(v.num ?? '');
     return v.link.recTable === T.Place ? this.placeName(v.link.recId) : v.link.recTable === T.Clan ? this.clanName(v.link.recId) : this.fullName(v.link.recId);

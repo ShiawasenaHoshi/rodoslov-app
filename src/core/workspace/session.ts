@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, lstat, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { foreignLockHolder, lockPathFor, readLock, removeOurLock, writeOurLock } from '../atdb/genery-lock.ts';
 import { sha256File } from '../hash.ts';
@@ -34,6 +34,8 @@ export interface SessionInfo {
   open: boolean;
   /** Whether this session already wrote `<file>.bak`. */
   bakWritten: boolean;
+  /** The `.bak` we wrote last: any other file of that name is somebody else's and is kept. */
+  bakSha?: string;
   openedAt: string;
 }
 
@@ -128,6 +130,8 @@ export async function openFile(
   // our own save, cut short after the file was replaced and before the session was written
   const work = join(sidecar, WORK_FILE);
   if (prev && !sameDisk(prev.disk, disk) && existsSync(work) && (await sha256File(work)) === disk.sha256) prev = { ...prev, disk };
+  // sessions of older versions did not note which copy was theirs
+  const bakSha = prev?.bakSha ?? (prev?.bakWritten && existsSync(bakPathFor(path)) ? await sha256File(bakPathFor(path)) : undefined);
   if (prev && !sameDisk(prev.disk, disk)) {
     if (!opts.fresh) {
       throw new ProjectError(
@@ -144,13 +148,22 @@ export async function openFile(
   } else {
     ws = await createWorkspace(path, sidecar, now);
   }
-  const session: SessionInfo = { file: path, disk, open: true, bakWritten: false, openedAt: now.toISOString() };
+  const session: SessionInfo = { file: path, disk, open: true, bakWritten: false, ...(bakSha ? { bakSha } : {}), openedAt: now.toISOString() };
   await writeSession(sidecar, session);
   writeOurLock(path);
   return {
     ws,
     result: { file: path, sidecar, resumed, unsaved: await unsavedOf(ws, session), journalOps: countOpsInJournal(ws.journalFile) },
   };
+}
+
+/** «Don't save» sets the sidecar aside together with the note of our last copy, so those are asked too. */
+async function isOurBak(sidecar: string, sha: string, session: SessionInfo): Promise<boolean> {
+  if (sha === session.bakSha) return true;
+  for (const name of await readdir(dirname(sidecar))) {
+    if (name.startsWith(`${basename(sidecar)}.old-`) && (await readSession(join(dirname(sidecar), name)).catch(() => null))?.bakSha === sha) return true;
+  }
+  return false;
 }
 
 async function openSession(file: string): Promise<{ path: string; sidecar: string; session: SessionInfo; ws: Workspace }> {
@@ -209,6 +222,7 @@ export async function saveFile(file: string, opts: { force?: boolean } = {}): Pr
   const mode = (await stat(path)).mode & 0o777;
   const tmp = join(dirname(path), `.${basename(path)}.rodoslov-save-${process.pid}-${randomUUID()}`);
   let bak: string | null = null;
+  let bakSha = session.bakSha;
   try {
     await lockedCopy(ws.workFile, tmp);
     await chmod(tmp, mode);
@@ -219,7 +233,10 @@ export async function saveFile(file: string, opts: { force?: boolean } = {}): Pr
       const bakTmp = `${tmp}.bak`;
       try {
         await copyFile(path, bakTmp);
+        if (existsSync(bak) && !(await isOurBak(sidecar, await sha256File(bak), session))) await move(bak, `${bak}.old-${new Date().toISOString().replaceAll(':', '-')}`);
+        bakSha = await sha256File(bakTmp);
         await move(bakTmp, bak);
+        await writeSession(sidecar, { ...session, bakSha });
       } catch (e) {
         await rm(bakTmp, { force: true });
         throw e;
@@ -232,7 +249,7 @@ export async function saveFile(file: string, opts: { force?: boolean } = {}): Pr
     await rm(tmp, { force: true });
     throw e;
   }
-  const next: SessionInfo = { ...session, disk: await diskState(path), bakWritten: true };
+  const next: SessionInfo = { ...session, disk: await diskState(path), bakWritten: true, ...(bakSha ? { bakSha } : {}) };
   await writeSession(sidecar, next);
   if (readLock(path) === null) writeOurLock(path);
   return { file: path, sha256: next.disk.sha256, bak, unchanged: false };

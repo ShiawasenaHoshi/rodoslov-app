@@ -115,6 +115,19 @@ export function positionStillValid(db: DatabaseSync, eId: number, pId: number): 
   return (!earlier || mayStandBefore(earlier, own, false)) && (!later || mayStandBefore(own, later, false));
 }
 
+export const rankOf = (db: DatabaseSync, eId: number, roleId: number): number => candidate(db, eId, roleId).rank;
+
+/** The same after the person's role in the event changed: another rank may put it on the wrong side of birth or death. */
+export function mayStayInRole(db: DatabaseSync, eId: number, pId: number, rankBefore: number): boolean {
+  if (!positionStillValid(db, eId, pId)) return false;
+  const list = personList(db, pId);
+  const index = list.findIndex((row) => row.eventId === eId);
+  const own = list[index];
+  if (!own || own.rank === rankBefore) return true;
+  const wrong = (x: Participation, n: Participation): boolean => ranksDecide(x, n) && x.rank > n.rank;
+  return !list.slice(0, index).some((row) => wrong(row, own)) && !list.slice(index + 1).some((row) => wrong(own, row));
+}
+
 /** Call after the event's date changes: moves the event in the lists of those participants where it is out of order. */
 export function repositionEvent(db: DatabaseSync, eId: number): void {
   const sql = 'SELECT id, p_id AS pId, er_id AS roleId FROM EventDetails WHERE e_id = ? ORDER BY p_ord, id';

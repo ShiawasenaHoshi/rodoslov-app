@@ -97,16 +97,21 @@ export function setEventPlace(ws: Workspace, args: { guid: string; placeGuid: st
 
 /** Role, duplicate, maxcount and sex checks for a new participation. */
 export function checkParticipation(db: DatabaseSync, pId: number, eId: number, roleId: number): void {
+  if (db.prepare('SELECT 1 AS ok FROM EventDetails WHERE p_id = ? AND e_id = ?').get(pId, eId)) {
+    throw new WorkspaceError(`person #${pId} already takes part in event #${eId}`);
+  }
+  checkRole(db, pId, eId, roleId);
+}
+
+/** Whether the person can have this role beside the others in the event; `own` is the person's row there, if any. */
+export function checkRole(db: DatabaseSync, pId: number, eId: number, roleId: number, own: number | null = null): void {
   const etId = eventTypeOf(db, eId);
   if (!roleAllowedForEvent(db, roleId, etId)) {
     throw new WorkspaceError(`role ${roleId} is not allowed for event type ${etId}`);
   }
-  if (db.prepare('SELECT 1 AS ok FROM EventDetails WHERE p_id = ? AND e_id = ?').get(pId, eId)) {
-    throw new WorkspaceError(`person #${pId} already takes part in event #${eId}`);
-  }
   const max = roleMaxCount(db, roleId);
   if (max !== null) {
-    const n = (db.prepare('SELECT COUNT(*) AS n FROM EventDetails WHERE e_id = ? AND er_id = ?').get(eId, roleId) as { n: number }).n;
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM EventDetails WHERE e_id = ? AND er_id = ? AND id IS NOT ?').get(eId, roleId, own) as { n: number }).n;
     if (n >= max) throw new WorkspaceError(`role ${roleId} of event #${eId} allows ${max} participant(s)`);
   }
   const sex = (db.prepare('SELECT sex FROM Persons WHERE id = ?').get(pId) as { sex: number | null }).sex;

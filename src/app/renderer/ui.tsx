@@ -112,6 +112,7 @@ export function Segmented<X extends string | number>({ value, onChange, options,
 }
 export const Check = ({ value, onChange, children }: { value: boolean; onChange: (v: boolean) => void; children: ReactNode }) => <label className="check"><input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />{children}</label>;
 
+const CALENDARS = [[0, 'новый стиль'], [1, 'старый стиль'], [2, 'до н. э.']] as const;
 export interface DateDraft { date: GDate | null; bad: boolean }
 /** Free-text date with a kind and a calendar: «около 1880» typed by hand sets the kind itself. */
 export function DateInput({ value, onChange }: { value: GDate | null; onChange: (d: DateDraft) => void }) {
@@ -120,7 +121,10 @@ export function DateInput({ value, onChange }: { value: GDate | null; onChange: 
   const [a, setA] = useState(value ? partsText(value.first) : '');
   const [b, setB] = useState(value ? partsText(value.second) : '');
   const [bad, setBad] = useState(false);
-  const push = (k: number, c: number, x: string, y: string) => {
+  // rare: «с 01.01.1917 ст. ст. по 1920 н. ст.»; only then the second date shows a calendar of its own
+  const [mixed] = useState(!!value && isRange(value.type) && value.calendar2 !== value.calendar);
+  const [ownCal2, setOwnCal2] = useState(value?.calendar2 ?? 0);
+  const push = (k: number, c: number, x: string, y: string, c2 = mixed ? ownCal2 : c) => {
     if (x.trim() === '' && (!isRange(k) || y.trim() === '')) { setBad(false); onChange({ date: null, bad: false }); return; }
     // words in the text win over the select
     const typed = parseRuDate(x, c);
@@ -128,19 +132,20 @@ export function DateInput({ value, onChange }: { value: GDate | null; onChange: 
     if (typed && typed.type !== 0) { d = typed; setKind(typed.type); setCal(typed.calendar); }
     else if (typed && typed.calendar !== c) { d = { ...typed, type: k }; setCal(typed.calendar); }
     else if (isRange(k)) {
-      const second = parseRuDate(y, c);
+      const second = parseRuDate(y, c2);
       d = typed && second && second.type === 0 ? { type: k, first: typed.first, second: second.first, calendar: c, calendar2: second.calendar } : null;
     } else d = typed ? { ...typed, type: k } : null;
     setBad(!d);
     onChange({ date: d, bad: !d });
   };
   const tidy = () => { const t = parseRuDate(a, cal); if (t && t.type !== 0) { setA(partsText(t.first)); setB(partsText(t.second)); } };
-  const shown = !bad && a ? ((): string => { const t = parseRuDate(a, cal); if (!t) return ''; const s = parseRuDate(b, cal); return formatGeneryDate(t.type !== 0 ? t : { ...t, type: kind, second: isRange(kind) && s ? s.first : t.second, calendar2: isRange(kind) ? cal : 0 }); })() : '';
+  const shown = !bad && a ? ((): string => { const t = parseRuDate(a, cal); if (!t) return ''; const s = parseRuDate(b, mixed ? ownCal2 : cal); return formatGeneryDate(t.type !== 0 ? t : { ...t, type: kind, second: isRange(kind) && s ? s.first : t.second, calendar2: isRange(kind) ? (s?.calendar ?? cal) : 0 }); })() : '';
   return <span className="date-input">
     <Select label="Вид даты" value={kind} options={DATE_KINDS} onChange={(k) => { setKind(k); push(k, cal, a, b); }} />
     <input className={bad ? 'bad' : ''} aria-label="Дата" placeholder="дд.мм.гггг, 1880, март 1880" value={a} onBlur={tidy} onChange={(e) => { setA(e.target.value); push(kind, cal, e.target.value, b); }} />
     {isRange(kind) && <input className={bad ? 'bad' : ''} aria-label="Вторая дата" placeholder="вторая дата" value={b} onChange={(e) => { setB(e.target.value); push(kind, cal, a, e.target.value); }} />}
-    <Select label="Календарь" value={cal} options={[[0, 'новый стиль'], [1, 'старый стиль'], [2, 'до н. э.']]} onChange={(c) => { setCal(c); push(kind, c, a, b); }} />
+    <Select label="Календарь" value={cal} options={CALENDARS} onChange={(c) => { setCal(c); push(kind, c, a, b); }} />
+    {mixed && isRange(kind) && <Select label="Календарь второй даты" value={ownCal2} options={CALENDARS} onChange={(c) => { setOwnCal2(c); push(kind, cal, a, b, c); }} />}
     <em className={bad ? 'error' : ''}>{bad ? 'Не понял дату. Примеры: 12.03.1880, около 1880, между 1880 и 1885' : shown}</em>
   </span>;
 }

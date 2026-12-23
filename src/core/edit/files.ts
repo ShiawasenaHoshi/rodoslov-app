@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, existsSync } from 'node:fs';
+import { constants, existsSync, readdirSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openAtdb } from '../atdb/open.ts';
 import { readGeneryLayer } from '../atdb/read-layer.ts';
 import type { GeneryLayer } from '../atdb/genery-layer.ts';
+import { pathKey } from '../../model/paths.ts';
 import { diskName, move, toStored } from '../platform.ts';
 import { ProjectError } from '../project/errors.ts';
 import { foreignLockHolder } from '../atdb/genery-lock.ts';
@@ -16,16 +17,52 @@ import { sidecarFor } from '../workspace/session.ts';
 import { pack, unpack } from './zip.ts';
 
 /** Genery keeps attached files in `<name>.files/` next to `<name>.atdb`. */
-export function filesDirFor(atdb: string): string {
+export function filesDirFor(atdb: string, seen: Listings = new Map()): string {
   const p = resolve(atdb);
-  return `${p.slice(0, p.length - extname(p).length)}.files`;
+  const dir = `${p.slice(0, p.length - extname(p).length)}.files`;
+  return LOOSE && !existsSync(dir) ? (find(dirname(dir), [basename(dir)], seen) ?? dir) : dir;
 }
 
-/** Absolute path of a document, or null when its stored path would leave the files folder. */
-export function documentPath(atdb: string, stored: string): string | null {
-  const dir = filesDirFor(atdb);
+// Trees come from systems where «Scans/й.JPG» and «scans/й.jpg» are one file; Linux tells them apart.
+const LOOSE = process.platform === 'linux';
+/** Folders already read, names by pathKey: for one pass over many documents, never kept for longer. */
+export type Listings = Map<string, Map<string, string[]>>;
+
+function namesLike(dir: string, name: string, seen: Listings): string[] {
+  let names = seen.get(dir);
+  if (!names) {
+    seen.set(dir, names = new Map());
+    let all: string[] = [];
+    try { all = readdirSync(dir); } catch { /* no such folder */ }
+    for (const n of all) { const k = pathKey(n), same = names.get(k); if (same) same.push(n); else names.set(k, [n]); }
+  }
+  const like = names.get(pathKey(name)) ?? [];
+  return like.includes(name) ? [name, ...like.filter((n) => n !== name)] : like;
+}
+
+/** What lies under `at` by this path; every folder of a fitting name is looked into. */
+function find(at: string, parts: string[], seen: Listings): string | null {
+  const [name, ...rest] = parts;
+  if (name === undefined) return at;
+  for (const n of namesLike(at, name, seen)) {
+    const found = find(join(at, n), rest, seen);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** Absolute path of a document, or null when its stored path would leave the files folder. A new file goes to the folder that is there. */
+export function documentPath(atdb: string, stored: string, seen: Listings = new Map()): string | null {
+  const dir = filesDirFor(atdb, seen);
   const p = resolve(dir, diskName(stored.replaceAll('\\', '/')));
-  return p.startsWith(dir + sep) ? p : null;
+  if (!p.startsWith(dir + sep)) return null;
+  if (!LOOSE || existsSync(p)) return p;
+  const parts = p.slice(dir.length + 1).split(sep);
+  for (let n = parts.length; n > 0; n--) {
+    const found = find(dir, parts.slice(0, n), seen);
+    if (found !== null) return join(found, ...parts.slice(n));
+  }
+  return p;
 }
 
 const hashOf = async (f: string): Promise<string> => createHash('sha256').update(await readFile(f)).digest('hex');
@@ -38,23 +75,28 @@ export async function importDocumentFile(atdb: string, source: string, subfolder
   const dir = filesDirFor(atdb);
   const { size } = await stat(source);
   let hash: string | undefined;
+  const seen: Listings = new Map();
   for (const stored of known) {
-    const p = documentPath(atdb, stored);
+    const p = documentPath(atdb, stored, seen);
     const s = p && await stat(p).catch(() => null);
     if (p && s && s.isFile() && s.size === size && await hashOf(p) === (hash ??= await hashOf(source))) return stored;
   }
   const clean = subfolder.split(/[\\/]/).map((s) => s.trim()).filter((s) => s !== '' && s !== '.' && s !== '..').join('/');
   if (resolve(source).startsWith(dir + sep) && clean === '') return toStored(resolve(source).slice(dir.length + 1));
-  const target = join(dir, clean);
+  const target = clean === '' ? dir : documentPath(atdb, clean)!;
   await mkdir(target, { recursive: true });
+  const folder = toStored(target.slice(dir.length + 1));
+  // names that differ only in case are one file on other systems
+  const taken = new Set((await readdir(target)).map(pathKey));
   const ext = extname(source);
   const stem = basename(source, ext);
   for (let n = 1; ; n++) {
     const name = n === 1 ? `${stem}${ext}` : `${stem} (${n})${ext}`;
+    if (taken.has(pathKey(name))) continue;
     try {
       // COPYFILE_EXCL: fails instead of replacing somebody's scan
       await copyFile(source, join(target, name), 1);
-      return clean === '' ? name : `${clean}/${name}`;
+      return folder === '' ? name : `${folder}/${name}`;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
     }
@@ -82,8 +124,9 @@ export function readSnapshot(atdbForFiles: string, dbFile: string): Snapshot {
   try {
     const layer = readGeneryLayer(h);
     const g = h.db.prepare('SELECT guid FROM Global LIMIT 1').get() as { guid: string | null } | undefined;
+    const seen: Listings = new Map();
     const missingFiles = layer.documents.map((d) => d.path).filter((p) => {
-      const abs = documentPath(atdbForFiles, p);
+      const abs = documentPath(atdbForFiles, p, seen);
       return abs === null || !existsSync(abs);
     });
     const small = new Set((h.db.prepare('SELECT path FROM Documents WHERE preview IS NOT NULL AND length(preview) > 0').all() as { path: string }[]).map((r) => r.path));

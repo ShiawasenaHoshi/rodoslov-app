@@ -125,12 +125,20 @@ function singleValueRow(db: DatabaseSync, valuesTable: string, ownerRef: RecRef,
   return rows[0];
 }
 
-/** Single-valued string (lang NULL): upsert, or delete for null. Returns whether anything changed. */
+/** Line ends as Genery writes them. */
+export const crlf = (text: string): string => text.replace(/\r\n|\r|\n/g, '\r\n');
+
+/**
+ * Single-valued string: upsert, or delete for null. Returns whether anything changed. New rows have no language; when
+ * all there is has one, that text is changed, or the old one would go on showing. Lines end with CR LF, as Genery writes them.
+ */
 export function setStr(db: DatabaseSync, ownerRef: RecRef, fieldId: number, text: string | null): boolean {
-  const existing = singleValueRow(db, 'ValuesStr', ownerRef, fieldId, ' AND lang IS NULL');
+  const existing = singleValueRow(db, 'ValuesStr', ownerRef, fieldId, ' AND lang IS NULL')
+    ?? (db.prepare('SELECT id FROM ValuesStr WHERE rec_table = ? AND rec_id = ? AND f_id = ? ORDER BY id LIMIT 1').get(ownerRef.recTable, ownerRef.recId, fieldId) as { id: number } | undefined);
   if (text === null) {
     return existing ? Number(db.prepare('DELETE FROM ValuesStr WHERE id = ?').run(existing.id).changes) > 0 : false;
   }
+  text = crlf(text);
   if (existing) {
     return Number(db.prepare('UPDATE ValuesStr SET vstr = ? WHERE id = ? AND vstr IS NOT ?').run(text, existing.id, text).changes) > 0;
   }

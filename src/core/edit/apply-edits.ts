@@ -2,10 +2,10 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { RecTable } from '../atdb/rec-tables.ts';
 import { WorkspaceError } from '../workspace/errors.ts';
 import { eventDisplayName } from '../workspace/display-names.ts';
-import { eOrdFor, positionStillValid, repositionEvent } from '../workspace/event-order.ts';
-import { cardInsertDe, deleteObject, editObject, guidOf, insertObject, refOf, setDate, setLink, setStr } from '../workspace/genery-write.ts';
+import { eOrdFor, mayStayInRole, pOrdFor, positionStillValid, rankOf, repositionEvent } from '../workspace/event-order.ts';
+import { crlf, cardInsertDe, deleteObject, editObject, guidOf, insertObject, refOf, setDate, setLink, setStr } from '../workspace/genery-write.ts';
 import type { RecRef } from '../workspace/genery-write.ts';
-import { birthEventOf, checkParticipation, insertParticipation, setParentTx } from '../workspace/ops-event.ts';
+import { birthEventOf, checkParticipation, checkRole, insertParticipation, setParentTx } from '../workspace/ops-event.ts';
 import { checkSexAgainstRoles, deletePersonTx } from '../workspace/ops-person.ts';
 import { runOperation } from '../workspace/workspace.ts';
 import type { Workspace } from '../workspace/workspace.ts';
@@ -27,8 +27,8 @@ const TABLES: Record<EditTable, { sql: string; code: number }> = {
 const BY_CODE = new Map(Object.values(TABLES).map((t) => [t.code, t.sql]));
 
 /** Link tables: owner column, order inside the object, order inside the source/document/task. */
-const LINKS: Record<LinkKind, { sql: string; code: number; main: string; mainCode: number; inObject: string; dateField: number | null }> = {
-  source: { sql: 'SourceDetails', code: RecTable.Citation, main: 's_id', mainCode: RecTable.Source, inObject: 's_ord', dateField: null },
+const LINKS: Record<LinkKind, { sql: string; code: number; main: string; mainCode: number; inObject: string; dateField: number }> = {
+  source: { sql: 'SourceDetails', code: RecTable.Citation, main: 's_id', mainCode: RecTable.Source, inObject: 's_ord', dateField: F.DocDate },
   document: { sql: 'DocumentDetails', code: RecTable.DocumentLink, main: 'd_id', mainCode: RecTable.Document, inObject: 'd_ord', dateField: F.DocDate },
   task: { sql: 'TaskDetails', code: RecTable.TaskLink, main: 't_id', mainCode: RecTable.Task, inObject: 't_ord', dateField: F.TaskDue },
 };
@@ -236,7 +236,10 @@ class Batch {
     switch (STORAGE[type]) {
       case 'str': {
         const text = value ? (value as { text: string }).text.trim() : '';
+        const old = field === F.PlaceName ? this.placeNames(o) : null;
         changed = setStr(db, o, field, text === '' ? null : text);
+        // Genery builds the short name from its own field and fills it with the name; one written by hand stays
+        if (changed && old && (old.short === null || old.short === old.name)) setStr(db, o, F.PlaceShort, text === '' ? null : text);
         break;
       }
       case 'date':
@@ -254,6 +257,12 @@ class Batch {
         changed = this.setNum(o, field, type === 'coords', value as { num: number; num2?: number | null } | null);
     }
     if (changed) this.touch(o);
+  }
+
+  private placeNames(o: RecRef): { name: string | null; short: string | null } {
+    const get = this.db.prepare('SELECT vstr FROM ValuesStr WHERE rec_table = ? AND rec_id = ? AND f_id = ? ORDER BY lang IS NOT NULL, id LIMIT 1');
+    const of = (field: number): string | null => (get.get(o.recTable, o.recId, field) as { vstr: string | null } | undefined)?.vstr ?? null;
+    return { name: of(F.PlaceName), short: of(F.PlaceShort) };
   }
 
   private setNum(o: RecRef, field: number, coords: boolean, v: { num: number; num2?: number | null } | null): boolean {
@@ -278,8 +287,30 @@ class Batch {
     const sql = BY_CODE.get(o.recTable);
     if (!sql) throw new WorkspaceError(`object ${t} has no such columns`);
     const vals = names.map((n) => c[n]!);
+    const whole = 'parent_id' in c ? this.wholeNames(o.recId) : [];
     const res = this.db.prepare(`UPDATE ${sql} SET ${names.map((n) => `${n} = ?`).join(', ')} WHERE id = ? AND (${names.map((n) => `${n} IS NOT ?`).join(' OR ')})`).run(...vals, o.recId, ...vals);
     if (Number(res.changes) > 0) this.touch(o);
+    for (const id of whole) {
+      if (id === o.recId && 'maskfull' in c) continue;
+      const { parent_id: parent } = this.db.prepare('SELECT parent_id FROM Places WHERE id = ?').get(id) as { parent_id: number | null };
+      this.db.prepare('UPDATE Places SET maskfull = ? WHERE id = ?').run(this.defaultMask(parent), id);
+    }
+  }
+
+  /** The place and those inside it whose full name shows every level: it must go on doing so after a move. */
+  private wholeNames(id: number): number[] {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    const walk = (p: number): void => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      const row = this.db.prepare('SELECT parent_id, maskfull FROM Places WHERE id = ?').get(p) as { parent_id: number | null; maskfull: number | null };
+      const all = this.defaultMask(row.parent_id);
+      if (row.maskfull !== null && (row.maskfull & all) === all) out.push(p);
+      for (const kid of this.db.prepare('SELECT id FROM Places WHERE parent_id = ?').all(p) as { id: number }[]) walk(kid.id);
+    };
+    walk(id);
+    return out;
   }
 
   meta(e: Extract<Edit, { op: 'meta' }>): void {
@@ -305,6 +336,25 @@ class Batch {
     checkParticipation(this.db, pId, eId, e.role);
     const id = insertParticipation(this.db, pId, eId, e.role);
     if (e.ref) this.refs[e.ref] = guidOf(this.db, { recTable: RecTable.Participation, recId: id });
+    this.touch({ recTable: RecTable.Event, recId: eId });
+  }
+
+  /** New roles for people already in the event, all at once so that two may swap; what hangs on the participation stays. */
+  roles(e: Extract<Edit, { op: 'roles' }>): void {
+    const db = this.db;
+    const eId = this.expect(e.event, RecTable.Event, 'an event');
+    const rows = e.set.map(({ person, role }) => {
+      const pId = this.expect(person, RecTable.Person, 'a person');
+      const row = db.prepare('SELECT id, er_id AS was FROM EventDetails WHERE p_id = ? AND e_id = ?').get(pId, eId) as { id: number; was: number | null } | undefined;
+      if (!row) throw new WorkspaceError('the person does not take part in the event');
+      return { id: row.id, pId, role, rank: rankOf(db, eId, row.was ?? 0) };
+    });
+    for (const r of rows) db.prepare('UPDATE EventDetails SET er_id = ? WHERE id = ?').run(r.role, r.id);
+    for (const r of rows) {
+      checkRole(db, r.pId, eId, r.role, r.id);
+      if (!mayStayInRole(db, eId, r.pId, r.rank)) db.prepare('UPDATE EventDetails SET e_ord = ? WHERE id = ?').run(eOrdFor(db, r.pId, eId, r.role, true), r.id);
+      db.prepare('UPDATE EventDetails SET p_ord = ? WHERE id = ?').run(pOrdFor(db, eId, r.role, r.id), r.id);
+    }
     this.touch({ recTable: RecTable.Event, recId: eId });
   }
 
@@ -336,8 +386,12 @@ class Batch {
   /** Order by the main object's date where both have one, otherwise at the end. */
   private linkOrder(L: (typeof LINKS)[LinkKind], mainId: number, to: RecRef): { inObject: number; recOrd: number } {
     const db = this.db;
-    const sortOf = (id: number): number | null =>
-      L.dateField === null ? null : ((db.prepare('SELECT sort FROM ValuesDates WHERE rec_table = ? AND rec_id = ? AND f_id = ?').get(L.mainCode, id, L.dateField) as { sort: number } | undefined)?.sort ?? null);
+    const dates = 'SELECT v.sort FROM ValuesDates v';
+    // a source has no date of its own: Genery goes by the first document attached to it
+    const date = L.mainCode === RecTable.Source
+      ? db.prepare(`${dates} JOIN DocumentDetails d ON v.rec_table = ${RecTable.Document} AND v.rec_id = d.d_id WHERE d.rec_table = ${RecTable.Source} AND d.rec_id = ? AND v.f_id = ? ORDER BY d.d_ord, d.id LIMIT 1`)
+      : db.prepare(`${dates} WHERE v.rec_table = ${L.mainCode} AND v.rec_id = ? AND v.f_id = ?`);
+    const sortOf = (id: number): number | null => (date.get(id, L.dateField) as { sort: number } | undefined)?.sort ?? null;
     const own = sortOf(mainId);
     const rows = db.prepare(`SELECT id, ${L.main} AS m, ${L.inObject} AS ord FROM ${L.sql} WHERE rec_table = ? AND rec_id = ? ORDER BY ${L.inObject}, id`).all(to.recTable, to.recId) as { id: number; m: number; ord: number | null }[];
     let pos = Math.max(0, ...rows.map((r) => r.ord ?? 0)) + 1;
@@ -420,7 +474,7 @@ class Batch {
         if (has && append && t === 'ValuesStr' && !take.has(r.f_id)) {
           const text = (id: number): string => (db.prepare('SELECT vstr FROM ValuesStr WHERE id = ?').get(id) as { vstr: string | null }).vstr ?? '';
           const [a, b] = [text(has.id), text(r.id)];
-          if (b !== '' && !a.includes(b)) db.prepare('UPDATE ValuesStr SET vstr = ? WHERE id = ?').run(a === '' ? b : `${a}\n${b}`, has.id);
+          if (b !== '' && !crlf(a).includes(crlf(b))) db.prepare('UPDATE ValuesStr SET vstr = ? WHERE id = ?').run(a === '' ? b : `${a}\r\n${b}`, has.id);
           continue;
         }
         if (has && !take.has(r.f_id)) continue;
@@ -531,6 +585,7 @@ class Batch {
       case 'cols': return this.setCols(e.target, e.cols);
       case 'meta': return this.meta(e);
       case 'join': return this.join(e);
+      case 'roles': return this.roles(e);
       case 'leave': return this.leave(e);
       case 'setParent': {
         const child = this.expect(e.child, RecTable.Person, 'a person');
