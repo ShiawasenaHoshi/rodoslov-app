@@ -64,6 +64,21 @@ An independent project, not affiliated with Genery; «Древо Жизни» is
 say which files Rodoslov opens. The first save keeps the previous file as `.bak`, but keep a copy of your own too.
 Libraries inside the app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
+## Code signing policy
+
+Released Mac builds are signed with the developer's own Developer ID. **The Windows installer is not signed yet.** We have applied to
+SignPath Foundation, a free programme for open-source projects; until the project is accepted, nothing here is signed by them. The terms it will be signed under:
+
+- Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+- Committers and reviewers: [ShiawasenaHoshi](https://github.com/ShiawasenaHoshi). Changes proposed by anybody else are reviewed before they are merged.
+- Approvers: [ShiawasenaHoshi](https://github.com/ShiawasenaHoshi). Every release is approved for signing by hand.
+- Only installers built from this repository by GitHub Actions (`.github/workflows/windows.yml`) are signed.
+- [Privacy policy](PRIVACY.md): this program will not transfer any information to other networked systems unless specifically requested by the
+  user or the person installing or operating it.
+
+On Windows the installer works for the current user only, makes `.rodo` files open in Rodoslov and adds Rodoslov to «Open with» for `.atdb`.
+To remove it: Settings → Apps → Installed apps → «Родослов» → Uninstall. Your trees stay where they are.
+
 ## Support
 
 Rodoslov is free. If it helps you, you can [buy me a coffee](https://buymeacoffee.com/shiawasenahoshi).

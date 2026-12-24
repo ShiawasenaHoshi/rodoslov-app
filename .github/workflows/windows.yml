@@ -29,18 +29,67 @@ jobs:
         with:
           name: windows
           retention-days: 7
-          path: |
-            release/*.exe
-            smoke/
+          path: smoke/
+      # on its own: SignPath takes a whole artifact, and signs what is in it
+      - id: installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-installer
+          retention-days: 7
+          if-no-files-found: error
+          path: release/*.exe
+    outputs:
+      installer: ${{ steps.installer.outputs.artifact-id }}
+
+  # Left out until SignPath Foundation accepts the project and the variables are set, see docs/design/signing.md.
+  # Waits for a person to approve the release on signpath.io.
+  sign:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-latest
+    timeout-minutes: 330
+    permissions: { contents: read, actions: read }
+    steps:
+      - id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.windows.outputs.installer }}
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed
+      - name: Check the signature
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem signed -Recurse -Filter *.exe)
+          if ($files.Count -ne 1) { throw "expected one installer, got $($files.Count)" }
+          $s = Get-AuthenticodeSignature $files[0].FullName
+          "$($s.Status): $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw 'not signed as expected' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-signed
+          retention-days: 7
+          if-no-files-found: error
+          path: signed/*.exe
 
   # a pushed tag adds the tested packages to its release, which must exist already (a draft will do)
   release:
-    needs: windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, sign]
+    # a signing that failed or was refused stops the release; one that is not set up does not
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: windows, path: files }
-      - run: gh release upload "$GITHUB_REF_NAME" files/release/*.exe --clobber --repo "$GITHUB_REPOSITORY"
+        with: { name: "${{ needs.sign.result == 'success' && 'windows-installer-signed' || 'windows-installer' }}", path: files }
+      - run: gh release upload "$GITHUB_REF_NAME" files/*.exe --clobber --repo "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: '${{ github.token }}' }
