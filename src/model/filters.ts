@@ -55,6 +55,7 @@ export const FILTER_FIELDS: readonly FilterField[] = [
   field('descendantOf', 'Потомок персоны', ['is', 'isNot'], 'person', KIN),
   field('bloodOf', 'Кровный родственник персоны', ['is', 'isNot'], 'person', KIN),
   ...BUILTIN_FIELDS.filter((f) => f.table === T.Person && isText(f.type) && f.id !== F.Surname && f.id !== F.Name).map((f) => field(`text:${f.id}`, f.label, TEXT, 'text', FIELDS)),
+  field('ai', 'Есть значения от ИИ без подтверждения', FLAG, 'none', SERVICE),
   field('conf', 'Уровень конфиденциальности', LEVEL, 'number', SERVICE),
   field('trust', 'Уровень достоверности', LEVEL, 'number', SERVICE),
   field('created', 'Создано', DATE, 'date', SERVICE),
@@ -75,6 +76,7 @@ export const BUILTIN_FILTERS: readonly PersonFilter[] = [
   flag('Без источников', 'hasSources', 'no'),
   flag('Без родителей', 'hasParents', 'no'),
   flag('Фавориты', 'favourite', 'yes'),
+  flag('Поставлено ИИ, не подтверждено', 'ai', 'yes'),
   { name: 'Мужчины', all: true, conditions: [{ field: 'sex', op: 'is', value: 1 }] },
   { name: 'Женщины', all: true, conditions: [{ field: 'sex', op: 'is', value: 2 }] },
 ];
@@ -220,6 +222,7 @@ function compile(m: Model, c: FilterCondition): Test {
     case 'ancestorOf': return kinTest(ancestorsSet);
     case 'descendantOf': return kinTest(descendantsSet);
     case 'bloodOf': return kinTest(bloodRelatives);
+    case 'ai': return flagTest(c.op, (p) => m.unconfirmed.has(meta(p).guid) || m.eventsOf(p).some((x) => m.unconfirmed.has(x.meta.guid) || m.unconfirmed.has(m.guidOf(T.Event, x.eventId)!)));
     // NULL means the default: confidentiality 0, trust 10
     case 'conf': return rangeTest(c.op, c.value, (p) => { const n = meta(p).conf ?? 0; return { min: n, max: n }; });
     case 'trust': return rangeTest(c.op, c.value, (p) => { const n = meta(p).trust ?? 10; return { min: n, max: n }; });

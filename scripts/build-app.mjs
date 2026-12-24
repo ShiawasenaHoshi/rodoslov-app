@@ -11,5 +11,8 @@ await build({ ...common, entryPoints: ['src/app/main/main.ts'], outfile: `${out}
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
 await build({ ...common, entryPoints: ['src/app/preload/preload.ts'], outfile: `${out}/preload/preload.cjs`, format: 'cjs' });
 await build({ ...common, entryPoints: ['src/mcp/server.ts'], outfile: `${out}/mcp/server.cjs`, format: 'cjs' });
+// started from its text: a worker cannot be started by a path inside the app's archive
+await build({ ...common, entryPoints: ['src/core/rodo/jxl-worker.ts'], outfile: `${out}/main/jxl-worker.cjs`, format: 'cjs' });
 await vite({ configFile: 'vite.config.ts', logLevel: 'warn' });
 await cp('assets/empty.atdb', `${out}/assets/empty.atdb`);
+await cp('assets/jxl.wasm', `${out}/assets/jxl.wasm`);

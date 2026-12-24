@@ -7,13 +7,13 @@ import { useDoc } from './store.tsx';
 import { Btn, Dialog, MenuButton, Picker, Row, Segmented, Select, Text } from './ui.tsx';
 
 export function FilterButton() {
-  const { filter, setFilter, filtered, setting } = useDoc();
+  const { doc, filter, setFilter, filtered, setting } = useDoc();
   const [edit, setEdit] = useState(false);
   const own = setting<PersonFilter[]>('filters', []);
   const item = (f: PersonFilter) => ({ label: f.name, checked: filter?.name === f.name, run: () => setFilter(filter?.name === f.name ? null : f) });
   return <>
     <MenuButton icon="filter" kind={filter ? 'primary' : ''} title="Фильтр людей" label={filter ? `${filter.name}: ${filtered!.size}` : 'Фильтр'} items={[
-      ...(filter ? [{ label: 'Снять фильтр', icon: 'close', run: () => setFilter(null) }, { line: true, label: '' }] : []), ...BUILTIN_FILTERS.map(item), ...(own.length ? [{ line: true, label: '' }, ...own.map(item)] : []),
+      ...(filter ? [{ label: 'Снять фильтр', icon: 'close', run: () => setFilter(null) }, { line: true, label: '' }] : []), ...BUILTIN_FILTERS.filter((f) => doc.rich || f.conditions[0]!.field !== 'ai').map(item), ...(own.length ? [{ line: true, label: '' }, ...own.map(item)] : []),
       { line: true, label: '' }, { label: filter ? 'Изменить условия…' : 'Свой фильтр…', icon: 'edit', run: () => setEdit(true) }]} />
     {edit && <FilterDialog start={filter} onClose={() => setEdit(false)} />}
   </>;

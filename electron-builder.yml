@@ -12,6 +12,7 @@ mac:
   fileAssociations:
     # Genery stays the default program for its files
     - { ext: atdb, name: Файл древа, role: Editor, rank: Alternate }
+    - { ext: rodo, name: Файл Родослова, role: Editor, rank: Owner }
 win:
   icon: build/icon.png
   executableName: Rodoslov
@@ -33,6 +34,7 @@ linux:
   target: [{ target: deb, arch: [x64] }, { target: AppImage, arch: [x64] }]
   fileAssociations:
     - { ext: atdb, name: Файл древа, mimeType: application/x-atdb }
+    - { ext: rodo, name: Файл Родослова, mimeType: application/x-rodo }
 deb:
   artifactName: Rodoslov-${version}-amd64.${ext}
 appImage:

@@ -1,16 +1,24 @@
+import { MergeSession } from '../../core/rodo/merge-files.ts';
+import { mergeView } from '../../core/rodo/merge-view.ts';
+import type { Plan } from '../../core/rodo/merge.ts';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep as sepPath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { callTool, Refusal } from '../../assistant/assistant.ts';
 import type { AssistantHost } from '../../assistant/assistant.ts';
 import { socketFor } from '../../assistant/socket-path.ts';
-import { createArchive, importDocumentFile, listFiles, listSubfolders, makeRoomFor, restoreArchive } from '../../core/edit/files.ts';
-import { diskName, moveSync } from '../../core/platform.ts';
+import { createArchive, makeRoomFor, restoreArchive } from '../../core/edit/files.ts';
+import { diskName, isRodo, moveSync } from '../../core/platform.ts';
+import { sha256File } from '../../core/hash.ts';
+import type { Signature } from '../../core/rodo/sign.ts';
 import { sameFile } from '../../core/workspace/export.ts';
 import type { Api, ApiName, AssistantNews, DocState, PageSize, Reply } from '../bridge.ts';
 import { listenForAssistant } from './assistant-socket.ts';
@@ -34,10 +42,14 @@ const DONATE = 'https://buymeacoffee.com/shiawasenahoshi';
 interface Settings { recent: string[]; values: Record<string, unknown> }
 const settingsPath = (): string => join(app.getPath('userData'), 'settings.json');
 function loadSettings(): Settings {
+  const plain = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
   try {
-    const s = JSON.parse(readFileSync(settingsPath(), 'utf8')) as Partial<Settings>;
-    return { recent: Array.isArray(s.recent) ? s.recent : [], values: s.values ?? {} };
-  } catch {
+    const s = JSON.parse(readFileSync(settingsPath(), 'utf8')) as unknown;
+    if (!plain(s)) throw new SyntaxError('not an object');
+    return { recent: Array.isArray(s.recent) ? s.recent.filter((f) => typeof f === 'string') : [], values: plain(s.values) ? s.values : {} };
+  } catch (e) {
+    // a damaged file may still be mended by hand: this computer's signature is in it
+    if (e instanceof SyntaxError) try { moveSync(settingsPath(), `${settingsPath()}.damaged-${Date.now()}`); } catch { /* it stays where it is */ }
     return { recent: [], values: {} };
   }
 }
@@ -49,6 +61,9 @@ function storeSettings(): void {
   moveSync(tmp, settingsPath());
 }
 
+/** For what the program notes by itself: a full disk must not stop the user's work. */
+function noteSettings(): void { try { storeSettings(); } catch (e) { console.error('settings:', (e as Error).message); } }
+
 let win: BrowserWindow | null = null;
 let doc: OpenDocument | null = null;
 /** A file asked for (Finder, argv) before the window was ready. */
@@ -56,12 +71,15 @@ let pendingFile: string | null = null;
 let quitting = false;
 /** The window has a card with something typed into it. */
 let cardOpen = false;
+/** Two files being compared, and the files the user has picked for that. */
+let merging: { key: string; s: MergeSession; plan: Plan } | null = null;
+const mergeable = new Set<string>();
 /** Folder of the .ged picked last. */
 let gedcomDir: string | null = null;
 
 function remember(file: string): void {
   settings.recent = [file, ...settings.recent.filter((f) => f !== file)].slice(0, 10);
-  storeSettings();
+  noteSettings();
   app.addRecentDocument(file);
   buildMenu();
 }
@@ -72,9 +90,39 @@ function decorate(): void {
   win.setRepresentedFilename(doc?.file ?? '');
   win.setDocumentEdited(doc?.dirty ?? false);
 }
-const ATDB = [{ name: 'Файл древа', extensions: ['atdb'] }];
+const TREE = [{ name: 'Файл древа', extensions: ['rodo', 'atdb'] }];
+const RODO = { name: 'Родослов: древо и документы в одном файле', extensions: ['rodo'] };
+const ATDB = { name: 'Файл .atdb с папкой документов', extensions: ['atdb'] };
+const stem = (file: string): string => basename(file, extname(file));
+/** Name for a tree; an extension that is none of the offered ones is taken for a part of the name. */
+async function askTree(defaultPath: string, formats: { name: string; extensions: string[] }[]): Promise<string | null> {
+  const r = await dialog.showSaveDialog(win!, { defaultPath: join(dirname(defaultPath), diskName(basename(defaultPath))), filters: formats });
+  if (r.canceled || !r.filePath) return null;
+  return formats.some((f) => f.extensions.includes(extname(r.filePath).slice(1).toLowerCase())) ? r.filePath : `${r.filePath}.${formats[0]!.extensions[0]}`;
+}
+const packing = (done: number, all: number): void => { win?.setProgressBar(done < all ? done / all : -1); win?.webContents.send('progress', { done, all }); };
+/** The bar must not outlive a save that failed halfway. */
+async function withPacking<T>(fn: (progress: typeof packing) => Promise<T>): Promise<T> { try { return await fn(packing); } finally { packing(1, 1); } }
 
-async function askOpen(filters = ATDB): Promise<string | null> {
+/** The person at the window. */
+let fullName = '';
+const account = (): string => { if (fullName) return fullName; try { return userInfo().username; } catch { return ''; } };
+/** The name people see at login; Windows gives it only through slow means, so there it is the short one. */
+async function findFullName(): Promise<void> {
+  try {
+    if (isMac) fullName = (await promisify(execFile)('/usr/bin/id', ['-F'], { timeout: 2000 })).stdout.trim();
+    else if (process.platform === 'linux') fullName = (await readFile('/etc/passwd', 'utf8')).split('\n').map((l) => l.split(':')).find((l) => l[0] === userInfo().username)?.[4]?.split(',')[0]?.trim() ?? '';
+  } catch { /* the short name will do */ }
+}
+const named = findFullName();
+function me(): Signature {
+  // two people may share a name, the id tells their signatures apart
+  if (typeof settings.values.signatureId !== 'string') { settings.values.signatureId = randomUUID(); noteSettings(); }
+  const name = typeof settings.values.signature === 'string' ? settings.values.signature.trim() : '';
+  return { kind: 'human', name: name || account(), id: settings.values.signatureId as string, how: 'card' };
+}
+
+async function askOpen(filters = TREE): Promise<string | null> {
   const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters });
   return r.filePaths[0] ?? null;
 }
@@ -94,7 +142,7 @@ async function askLeave(): Promise<{ discard: boolean } | null> {
   if (doc.dirty) {
     const n = await choose(`Сохранить изменения в «${basename(doc.file)}»?`, 'Если не сохранить, правки не попадут в файл.', ['Сохранить', 'Отмена', 'Не сохранять'], 1);
     if (n === 1) return null;
-    if (n === 0) await doc.save();
+    if (n === 0) { const d = doc; await withPacking((p) => d.save(p)); }
     discard = n === 2;
   }
   return { discard };
@@ -156,12 +204,16 @@ async function importAll(d: OpenDocument, files: readonly string[], sub: string)
   if (!files.length) return [];
   const known = d.state().layer.documents.map((x) => x.path);
   const out: string[] = [];
-  for (const f of files) out.push(await importDocumentFile(d.file, f, sub, [...known, ...out]));
+  for (const f of files) out.push(await d.scans.add(f, sub, [...known, ...out]));
   return out;
 }
-function storedFile(stored: string): string {
-  const p = need().filePath(stored);
-  if (!p || !existsSync(p)) throw new Error('Файл документа не найден в папке документов.');
+async function storedFile(stored: string): Promise<string> {
+  const { scans } = need();
+  scans.onChanged = (copy) => {
+    void dialog.showMessageBox({ type: 'info', message: 'Документ изменили в другой программе', detail: `Внутри файла .rodo он остался прежним. Изменённая копия сохранена здесь:\n${copy}\n\nЧтобы она попала в древо, добавьте её как новый документ.`, buttons: ['Понятно'] });
+  };
+  const p = await scans.onDisk(stored);
+  if (!p) throw new Error('Файл документа не найден.');
   return p;
 }
 
@@ -187,7 +239,7 @@ const readyGemini = (): Promise<void> => prepareGemini(homedir(), { bundle: reso
 const near = (name: string): string => join(doc ? dirname(doc.file) : app.getPath('documents'), name);
 
 const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: string): Promise<string[]> } = {
-  async info() { return { version: app.getVersion(), recent: settings.recent.filter((f) => existsSync(f)), settings: settings.values }; },
+  async info() { me(); await named; return { version: app.getVersion(), recent: settings.recent.filter((f) => existsSync(f)), settings: settings.values, account: account() }; },
   async setSetting(key, value) { settings.values[key] = value; storeSettings(); if (key === 'assistant') switchAssistant(); },
   async connectAssistant(client) {
     if (!app.isPackaged) throw new Error('Подключить можно только собранное приложение.');
@@ -199,7 +251,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
       await readyGemini();
       return geminiLauncher(homedir());
     }
-    for (const config of claudeConfigs(homedir())) addServer(config, { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath() } }, 'Claude');
+    for (const config of claudeConfigs(homedir())) addServer(config, { command: process.execPath, args: [MCP], env: { ELECTRON_RUN_AS_NODE: '1', RODOSLOV_SOCKET: socketPath(), RODOSLOV_CLIENT: 'Claude' } }, 'Claude');
     return null;
   },
   async openGemini() { await shell.openExternal(GEMINI_CONNECTORS); },
@@ -215,7 +267,7 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
     return f ? openPath(f) : null;
   },
   async create() {
-    const f = await askSave(join(app.getPath('documents'), 'Моё древо.atdb'), 'Файл древа', 'atdb');
+    const f = await askTree(join(app.getPath('documents'), 'Моё древо.rodo'), [RODO, ATDB]);
     if (!f) return null;
     if (doc && (await sameFile(doc.file, f))) throw new Error('Этот файл сейчас открыт. Выберите для нового древа другое имя.');
     const leave = await askLeave();
@@ -226,21 +278,63 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
     await replaceWith(next, leave.discard);
     return next.state();
   },
-  async save() { const d = need(); const s = await d.save(); deletions.delete(d); decorate(); return s; },
+  async save() { const d = need(); const s = await withPacking((p) => d.save(p)); deletions.delete(d); decorate(); return s; },
   async saveAs() {
     const d = need();
-    const f = await askSave(d.file, 'Файл древа', 'atdb');
+    const f = await askTree(d.file, d.rich ? [RODO] : [ATDB, RODO]);
     if (!f) return null;
     if (await sameFile(f, d.file)) return api.save();
-    await d.saveCopy(f);
+    await withPacking((p) => d.saveCopy(f, p));
     // the edits now live in the new file; the old one stays as it was last saved
     const next = await OpenDocument.open(f);
     await replaceWith(next, true);
     return next.state();
   },
+  async toRodo() {
+    const d = need();
+    const f = await askTree(near(`${stem(d.file)}.rodo`), [RODO]);
+    if (!f) return null;
+    await withPacking((p) => d.saveCopy(f, p));
+    const next = await OpenDocument.open(f);
+    // unlike after «Сохранить как», the old file goes on being used elsewhere, so its unsaved edits must not vanish quietly
+    await replaceWith(next, true);
+    return next.state();
+  },
+  async exportAtdb() {
+    const d = need();
+    if (!d.rich) throw new Error('Этот файл и так в формате .atdb.');
+    if ((await choose('Экспортировать в .atdb?', 'Люди, события, места, источники, даты, рамки и сами документы перейдут полностью, документы лягут рядом в папку .files.\n\nВ .atdb нет места для подписей: пропадёт, кто и когда поставил каждое значение, прежние значения и доводы к решениям. Объединять такие файлы потом труднее.\n\nЭтот файл останется как есть.', ['Экспортировать…', 'Отмена'], 1)) === 1) return null;
+    const f = await askTree(near(`${stem(d.file)}.atdb`), [ATDB]);
+    if (!f) return null;
+    const lost = await withPacking((p) => d.saveCopy(f, p));
+    return { file: f, missing: lost?.missing ?? [] };
+  },
+  async mergePick() { const f = await askOpen(); if (f) mergeable.add(f); return f; },
+  async mergeStart(left, right, base, answers) {
+    for (const f of [left, right, ...(base ? [base] : [])]) if (f !== doc?.file && !mergeable.has(f)) throw new Error('Файл не найден.');
+    if (doc?.dirty && [left, right].includes(doc.file)) throw new Error('В открытом файле есть несохранённые правки. Сохраните его, чтобы они вошли в объединение.');
+    const key = JSON.stringify([left, right, base]);
+    if (merging?.key !== key) {
+      await api.mergeClose();
+      const s = await MergeSession.open(left, right, base ?? undefined);
+      merging = { key, s, plan: s.plan(answers) };
+    } else merging.plan = merging.s.plan(answers);
+    return mergeView(merging.s, merging.plan, me().id!);
+  },
+  async mergeCreate(choices) {
+    if (!merging) throw new Error('Сначала выберите два файла.');
+    const { s, plan } = merging;
+    const f = await askTree(join(dirname(s.left), `${stem(s.left)} и ${stem(s.right)}.${isRodo(s.left) || isRodo(s.right) ? 'rodo' : 'atdb'}`), isRodo(s.left) || isRodo(s.right) ? [RODO, ATDB] : [ATDB, RODO]);
+    if (!f) return null;
+    if (doc && (await sameFile(doc.file, f))) throw new Error('Этот файл сейчас открыт. Выберите для результата другое имя.');
+    const r = await withPacking((progress) => s.create(f, plan, choices, { ...me(), how: 'merge' }, { replace: true, progress }));
+    remember(f);
+    return { file: f, missing: r.missing, renamed: r.renamed };
+  },
+  async mergeClose() { const old = merging; merging = null; await old?.s.close(); },
   async saveFiltered(persons) {
     const d = need();
-    const f = await askSave(near(`${basename(d.file, '.atdb')} (часть).atdb`), 'Файл древа', 'atdb');
+    const f = await askTree(near(`${stem(d.file)} (часть)${extname(d.file)}`), d.rich ? [RODO, ATDB] : [ATDB, RODO]);
     return f ? { file: f, ...(await d.saveFiltered(f, persons)) } : null;
   },
   async addFrom() {
@@ -248,36 +342,39 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
     const f = await askOpen();
     if (!f) return null;
     if (await sameFile(f, d.file)) throw new Error('Это тот же файл, который уже открыт.');
-    const r = await d.addFrom(f);
+    const r = await d.addFrom(f, me());
     decorate();
     return r;
   },
   close: () => closeCurrent(),
-  async apply(batch) { const r = await need().apply(batch); decorate(); return r; },
+  async apply(batch, imported = false) { const r = await need().apply(batch, 'owner', imported ? { kind: 'unknown', name: '', how: 'import' } : me()); decorate(); return r; },
   async undo() { const s = await need().undo(); decorate(); return s; },
   async redo() { const s = await need().redo(); decorate(); return s; },
   async history() { return need().history(); },
+  async changesOf(guid) { return need().changesOf(guid); },
+  async confirm(guid, slots) { const s = await need().confirm(guid, slots, me()); decorate(); return s; },
   async pickDocuments(sub) {
     const d = need();
     const r = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] });
     return importAll(d, r.filePaths, sub);
   },
   async importDropped(paths, sub) { return importAll(need(), paths, sub); },
-  async storedFiles() { return listFiles(need().file); },
+  async storedFiles() { return need().scans.list(); },
   async setCardOpen(open) { cardOpen = open; },
-  async subfolders() { return listSubfolders(need().file); },
+  async subfolders() { return need().scans.folders(); },
   async openDocument(p) {
-    const f = storedFile(p);
+    const f = await storedFile(p);
     // a tree received from someone else must not be able to start a program
     if (!/^\.(jpe?g|png|gif|webp|tiff?|bmp|heic|heif|avif|svg|djvu?|pdf|txt|rtf|md|csv|docx?|odt|xlsx?|ods|pptx?|odp|pages|numbers|key|epub|fb2|mp3|m4a|wav|aac|flac|ogg|opus|aiff?|mp4|m4v|mov|avi|mkv|webm|3gp)$/i.test(extname(f))) { shell.showItemInFolder(f); return; }
     const err = await shell.openPath(f);
     if (err) throw new Error('Не нашлось программы, чтобы открыть этот файл.');
   },
-  async revealDocument(p) { shell.showItemInFolder(storedFile(p)); },
+  async revealDocument(p) { shell.showItemInFolder(await storedFile(p)); },
   async archive() {
     const d = need();
+    if (d.rich) throw new Error('Файл .rodo уже хранит и древо, и документы: чтобы сделать архив, просто скопируйте его.');
     const day = new Date().toISOString().slice(0, 10);
-    const f = await askSave(near(`${basename(d.file, '.atdb')} ${day}.zip`), 'Архив', 'zip');
+    const f = await askSave(near(`${stem(d.file)} ${day}.zip`), 'Архив', 'zip');
     if (!f) return null;
     if (d.dirty) { await d.save(); decorate(); }
     await createArchive(d.file, f);
@@ -300,11 +397,10 @@ const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: st
       const rel = original.replaceAll('\\', '/');
       // a .ged from a stranger must not pull files from elsewhere on this Mac
       const from = gedcomDir ? resolve(gedcomDir, rel) : null;
-      const to = need().filePath(stored);
-      if (!from || !to || !from.startsWith(gedcomDir + sepPath) || !existsSync(from) || !(await realpath(from)).startsWith((await realpath(gedcomDir!)) + sepPath)) { missing.push(original); continue; }
-      if (existsSync(to)) { if (!(await readFile(from)).equals(await readFile(to))) missing.push(original); continue; }
-      await mkdir(dirname(to), { recursive: true });
-      await copyFile(from, to, 1);
+      const scans = need().scans;
+      if (!from || !from.startsWith(gedcomDir + sepPath) || !existsSync(from) || !(await realpath(from)).startsWith((await realpath(gedcomDir!)) + sepPath)) { missing.push(original); continue; }
+      if (scans.has(stored)) { if ((await sha256File(from)) !== (await scans.sha256(stored))) missing.push(original); continue; }
+      await scans.put(from, stored).catch(() => { missing.push(original); });
     }
     return missing;
   },
@@ -362,27 +458,42 @@ function switchAssistant(): void {
   if (access() === 'off') { assistant?.close(); assistant = null; } else assistant ??= listenForAssistant(socketPath(), answerAssistant);
 }
 const tell = (news: AssistantNews): void => { win?.webContents.send('assistant', news); };
-function hostFor(d: OpenDocument, gone: AbortSignal): AssistantHost {
+function hostFor(d: OpenDocument, gone: AbortSignal, client: string): AssistantHost {
   const after = (state: DocState, text: string): void => { decorate(); tell({ state, text }); };
+  const ask = async (question: string, detail: string, no: string, yes: string): Promise<void> => {
+    const end = AbortSignal.any([gone, AbortSignal.timeout(CONFIRM_WITHIN)]);
+    if (win?.isMinimized()) win.restore();
+    win?.show();
+    const agreed = (await choose(question, detail, [no, yes], 0, end)) === 1;
+    if (end.aborted) throw new Refusal('Пользователь не ответил на вопрос в окне Родослова. Ничего не сделано.');
+    if (!agreed) throw new Refusal(`Пользователь ответил «${no}». Ничего не сделано.`);
+  };
   return {
     model: () => d.model(),
     file: () => ({ name: basename(d.file), dirty: d.dirty, undo: d.lastEdit() }),
     canEdit: () => access() === 'edit',
     busy: () => cardOpen,
-    async confirm(question, detail) {
+    confirm: (question, detail) => {
       const n = deletions.get(d) ?? 0;
-      const end = AbortSignal.any([gone, AbortSignal.timeout(CONFIRM_WITHIN)]);
-      if (win?.isMinimized()) win.restore();
-      win?.show();
-      const yes = (await choose(question, n > 0 ? `${detail}\n\nС прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».` : detail, ['Нет', 'Да'], 0, end)) === 1;
-      if (end.aborted) throw new Refusal('Пользователь не ответил на вопрос в окне Родослова. Ничего не сделано.');
-      if (!yes) throw new Refusal('Пользователь ответил «Нет». Ничего не сделано.');
+      return ask(question, n > 0 ? `${detail}\n\nС прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».` : detail, 'Нет', 'Да');
     },
-    async apply(summary, edits) { const { state, refs } = await d.apply({ summary, edits }, 'agent'); if (edits.some((e) => e.op === 'delete')) deletions.set(d, (deletions.get(d) ?? 0) + 1); after(state, summary); return refs; },
+    confirmOver: (question, detail) => ask(question, detail, 'Оставить как есть', 'Изменить'),
+    touched: (edits) => d.touched({ summary: '', edits }),
+    authors: () => d.authors(),
+    agreedLast: () => d.agreedLast(),
+    async apply(summary, edits, agreed) {
+      const by: Signature = { kind: 'ai', name: client, how: 'assistant' };
+      // the decision is the user's; whose idea it was stays in the note
+      const human: Signature | undefined = agreed && { ...me(), how: 'assistant', note: `Предложил ${client || 'помощник'}: ${agreed.reasons}` };
+      const { state, refs } = await d.apply({ summary, edits }, 'agent', by, human);
+      if (edits.some((e) => e.op === 'delete')) deletions.set(d, (deletions.get(d) ?? 0) + 1);
+      after(state, summary);
+      return refs;
+    },
     async undo() { after(await d.undo(), 'Помощник отменил свою правку'); },
     async save() {
       deletions.delete(d);
-      after(await d.save(), 'Помощник сохранил файл');
+      after(await withPacking((p) => d.save(p)), 'Помощник сохранил файл');
     },
     show(table, guid) { tell({ show: { table, guid } }); if (win?.isMinimized()) win.restore(); win?.show(); },
   };
@@ -392,7 +503,7 @@ const deletions = new WeakMap<OpenDocument, number>();
 const ANSWER_WITHIN = 45_000;
 /** A question nobody answers must not stay on the screen after the client has given up. */
 const CONFIRM_WITHIN = 120_000;
-async function answerAssistant(tool: string, args: unknown, gone: AbortSignal): Promise<Answer> {
+async function answerAssistant(tool: string, args: unknown, gone: AbortSignal, client: string): Promise<Answer> {
   // just started by the assistant itself: the last file is still being opened
   while (!doc && Date.now() - started < 12_000) await new Promise((r) => setTimeout(r, 200));
   let state: 'waiting' | 'running' | 'late' = 'waiting';
@@ -402,7 +513,7 @@ async function answerAssistant(tool: string, args: unknown, gone: AbortSignal): 
     try {
       if (access() === 'off') throw new Error('Помощник выключен в настройках Родослова.');
       if (!doc) throw new Error('В Родослове не открыт ни один файл. Попросите пользователя открыть древо.');
-      return { ok: true, text: await callTool(hostFor(doc, gone), tool, args) };
+      return { ok: true, text: await callTool(hostFor(doc, gone, client), tool, args) };
     } catch (e) {
       if (process.env.RODOSLOV_DEBUG) console.error(e);
       return { ok: false, text: e instanceof Refusal ? e.message : errorRu(e) };
@@ -424,8 +535,8 @@ function buildMenu(): void {
     ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, donate, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
     { label: 'Файл', submenu: [
       cmd('Новый…', 'new', 'Cmd+Shift+N'), cmd('Открыть…', 'open', 'Cmd+O'), { label: 'Недавние', submenu: recent.length ? recent : [{ label: 'Пусто', enabled: false }] }, sep,
-      cmd('Сохранить', 'save', 'Cmd+S'), cmd('Сохранить как…', 'saveAs', 'Cmd+Shift+S'), cmd('Сохранить отфильтрованных как…', 'saveFiltered'), sep,
-      cmd('Добавить данные из файла…', 'addFrom'), cmd('Импорт GEDCOM…', 'importGedcom'), cmd('Экспорт GEDCOM…', 'exportGedcom'), sep,
+      cmd('Сохранить', 'save', 'Cmd+S'), cmd('Сохранить как…', 'saveAs', 'Cmd+Shift+S'), cmd('Сохранить вместе с документами (.rodo)…', 'toRodo'), cmd('Экспорт в .atdb…', 'exportAtdb'), cmd('Сохранить отфильтрованных как…', 'saveFiltered'), sep,
+      cmd('Объединить с другим файлом…', 'mergeFiles'), cmd('Добавить данные из файла…', 'addFrom'), cmd('Импорт GEDCOM…', 'importGedcom'), cmd('Экспорт GEDCOM…', 'exportGedcom'), sep,
       cmd('Создать архив…', 'archive'), cmd('Восстановить из архива…', 'restore'), sep, cmd('Печать и PDF…', 'print', 'Cmd+P'), sep, cmd('Закрыть файл', 'closeFile', 'Cmd+Shift+W'),
       ...(isMac ? [{ role: 'close', label: 'Закрыть окно' } as MenuItemConstructorOptions] : [sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'quit', label: 'Выход' } as MenuItemConstructorOptions]),
     ] },
@@ -459,7 +570,7 @@ function createWindow(): void {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('close', (e) => {
-    if (!doc) return;
+    if (!doc && !cardOpen) return;
     e.preventDefault();
     queue = queue.then(async () => {
       try {
@@ -480,7 +591,7 @@ app.on('open-file', (e, path) => {
   else pendingFile = path;
 });
 const treeIn = (args: readonly string[], cwd: string): string | null => {
-  const arg = args.find((a) => a.toLowerCase().endsWith('.atdb'));
+  const arg = args.find((a) => /\.(atdb|rodo)$/i.test(a));
   if (!arg) return null;
   // file managers on Linux hand over file:// addresses
   let path: string;
@@ -497,7 +608,7 @@ app.on('second-instance', (_e, argv, cwd) => {
   else pendingFile = f;
 });
 app.on('before-quit', () => { quitting = true; });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { void api.mergeClose().finally(() => app.quit()); });
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else void app.whenReady().then(() => {
@@ -508,12 +619,14 @@ else void app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   protocol.handle('rodoslov-doc', async (req) => {
     const stored = decodeURIComponent(new URL(req.url).pathname.slice(1));
-    const p = doc?.filePath(stored);
-    if (!p || !existsSync(p)) {
+    const open = { 'Access-Control-Allow-Origin': '*' };
+    const got = await doc?.scans.shown(stored).catch(() => null);
+    if (!got) {
       const small = doc?.preview(stored);
-      return small ? new Response(Buffer.from(small), { headers: { 'Content-Type': 'image/jpeg', 'Access-Control-Allow-Origin': '*' } }) : new Response('not found', { status: 404 });
+      return small ? new Response(Buffer.from(small), { headers: { ...open, 'Content-Type': 'image/jpeg' } }) : new Response('not found', { status: 404 });
     }
-    const r = await net.fetch(pathToFileURL(p).href);
+    if ('bytes' in got) return new Response(new Uint8Array(got.bytes), { headers: { ...open, ...(got.type ? { 'Content-Type': got.type } : {}) } });
+    const r = await net.fetch(pathToFileURL(got.file).href);
     // the tree draws photos on a canvas, which needs CORS; the scheme exists only inside this app
     const headers = new Headers(r.headers);
     headers.set('Access-Control-Allow-Origin', '*');

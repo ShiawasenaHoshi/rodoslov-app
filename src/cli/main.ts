@@ -5,6 +5,7 @@ import { openAtdb } from '../core/atdb/open.ts';
 import { LAYER_TABLES, readGeneryLayer } from '../core/atdb/read-layer.ts';
 import { parseGDate } from '../core/atdb/dates.ts';
 import type { GDate } from '../core/atdb/dates.ts';
+import { isRodo } from '../core/platform.ts';
 import { addParticipant, createEvent, deleteEvent, removeParticipant, setEventDate, setEventPlace, setParent } from '../core/workspace/ops-event.ts';
 import { closeFile, openFile, saveFile, workspaceForFile } from '../core/workspace/session.ts';
 import type { Workspace } from '../core/workspace/workspace.ts';
@@ -177,8 +178,14 @@ function positiveInt(text: string | undefined, what: string): number {
   return n;
 }
 
+/** A `.rodo` says who set each value, and a script here has no way to sign: a human's name would stay under its change. */
+function refuseRodo(file: string): void {
+  if (isRodo(file)) throw new UsageError('the command line edits .atdb files only; open a .rodo in the Rodoslov window or export it to .atdb');
+}
+
 /** The workspace named by --project, or the sidecar of a file opened with `rodoslov open`. */
 async function wsOf(a: { project: string; file?: string }): Promise<Workspace> {
+  if (a.file !== undefined) refuseRodo(a.file);
   return a.file !== undefined ? workspaceForFile(a.file) : openWorkspace(a.project);
 }
 
@@ -189,18 +196,21 @@ async function main(argv: string[]): Promise<unknown> {
       const { force, fresh, positionals } = args(rest, command);
       const file = positionals[0];
       if (!file || positionals.length > 1) throw new UsageError(`usage: open <file.atdb>\n${USAGE}`);
+      refuseRodo(file);
       return (await openFile(file, { force, fresh })).result;
     }
     case 'save': {
       const { force, positionals } = args(rest, command);
       const file = positionals[0];
       if (!file || positionals.length > 1) throw new UsageError(`usage: save <file.atdb>\n${USAGE}`);
+      refuseRodo(file);
       return saveFile(file, { force });
     }
     case 'close': {
       const { positionals } = args(rest, command);
       const file = positionals[0];
       if (!file || positionals.length > 1) throw new UsageError(`usage: close <file.atdb>\n${USAGE}`);
+      refuseRodo(file);
       return closeFile(file);
     }
     case 'import-atdb': {

@@ -5,6 +5,7 @@ import { F, T } from '../../model/fields.ts';
 import { PairStatus } from '../../model/model.ts';
 import type { Model, Pair } from '../../model/model.ts';
 import { bridge, docUrl } from '../bridge-client.ts';
+import { AiMark, Authors } from './authors.tsx';
 import { stamp } from './cards.tsx';
 import { PersonPanel } from './person-panel.tsx';
 import { useDoc } from './store.tsx';
@@ -123,6 +124,7 @@ export function Inspector() {
         {table !== T.Source && <Cites owner={sel} id={selId} />}
         {table !== T.Task && <Tasks owner={sel} id={selId} />}
         {stamps}</>}
+      <Authors table={table} id={selId} guid={sel.guid} />
     </div>
   </aside>;
 }
@@ -131,7 +133,7 @@ export function Facts({ fields, table, id }: { fields: { label: string; text: st
   if (!fields.length) return null;
   return <dl className="facts">{fields.map(({ label, text, f }) => {
     const l = m.link(table, id, f.id);
-    return <div key={f.id} className={f.type === 'comment' ? 'long' : ''}><dt>{label}</dt><dd>{l ? <ObjLink table={l.recTable} id={l.recId} /> : f.type === 'url' || f.type === 'email' ? <button className="linkish" onClick={() => void attempt(() => bridge.openExternal(f.type === 'email' ? `mailto:${text}` : text))}>{text}</button> : text}</dd></div>;
+    return <div key={f.id} className={f.type === 'comment' ? 'long' : ''}><dt>{label}</dt><dd>{l ? <ObjLink table={l.recTable} id={l.recId} /> : f.type === 'url' || f.type === 'email' ? <button className="linkish" onClick={() => void attempt(() => bridge.openExternal(f.type === 'email' ? `mailto:${text}` : text))}>{text}</button> : text}<AiMark guid={m.guidOf(table, id) ?? null} slot={`f:${f.id}`} /></dd></div>;
   })}</dl>;
 }
 function People({ title, ids }: { title: string; ids: number[] }) {

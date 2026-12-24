@@ -14,8 +14,10 @@ import type { Change, Changeset, SqlValue, TableChanges } from './changeset.ts';
  * 2. Non-Recs: INSERT fails if the PK exists; DELETE/UPDATE require the current row to match
  *    the recorded old values (undefined and soft columns are ignored), otherwise ApplyConflictError.
  *    An UPDATE that writes only soft columns of a row that no longer exists is skipped.
- * 3. Recs: INSERT first removes the trigger-created row for (rec_table, rec_id), then inserts
- *    the recorded row; DELETE of an absent row is fine (a trigger removed it).
+ * 3. Recs: all rows the changeset deletes go first (an absent one is fine: a trigger removed it), then
+ *    the trigger-created rows for the (rec_table, rec_id) it inserts, then the recorded rows are inserted.
+ *    SQLite gives the id of a deleted last row to the next one, so a recorded UPDATE may hand a Recs row
+ *    from one object to another; it is applied as a DELETE and an INSERT of the whole row.
  * 4. Column count from PRAGMA table_info must equal the changeset's column count.
  */
 export class ApplyConflictError extends Error {
@@ -149,7 +151,6 @@ function applyOne(db: DatabaseSync, t: TableChanges, cols: string[], ch: Change,
   const row = currentRow(db, t, cols, old);
   if (ch.op === 'delete') {
     if (!row) {
-      if (t.name === 'Recs') return; // removed by a delete trigger; validated in the pre-pass
       throw new ApplyConflictError(`${t.name}: row to delete is missing`);
     }
     if (!matches(t.name, row, cols, old)) throw new ApplyConflictError(`${t.name}: row changed since it was recorded`);
@@ -197,17 +198,29 @@ export function applyChangeset(db: DatabaseSync, cs: Changeset): void {
   const tables = recTableMap(db);
   const objectTables = new Set(tables.values());
 
-  // Pass 0: validate Recs deletes/updates against current rows (a trigger may remove them later).
-  for (const t of recs) {
-    const cols = columns(db, t);
+  // Pass 0: validate Recs deletes/updates against current rows (a trigger may remove them later)
+  // and sort the changes out; updates that move a row to another object are split (rule 3).
+  const plans = recs.map((t) => ({ t, cols: columns(db, t), deletes: [] as SqlValue[][], inserts: [] as SQLInputValue[][], updates: [] as Change[] }));
+  for (const { t, cols, deletes, inserts, updates } of plans) {
+    const identity = [cols.indexOf('rec_table'), cols.indexOf('rec_id')];
     for (const ch of t.changes) {
-      if (ch.op === 'insert') continue;
+      if (ch.op === 'insert') {
+        inserts.push(ch.new!.map(toSql));
+        continue;
+      }
       const row = currentRow(db, t, cols, ch.old!);
       if (!row) {
         if (ch.op === 'update' && !softOnlyUpdate(t, cols, ch)) throw new ApplyConflictError('Recs: row to update is missing');
         continue;
       }
       if (!matches(t.name, row, cols, ch.old!)) throw new ApplyConflictError('Recs: row changed since it was recorded');
+      if (ch.op === 'update' && identity.every((i) => ch.new![i]!.t === 'undef')) {
+        updates.push(ch);
+        continue;
+      }
+      deletes.push(ch.old!);
+      // Columns the update left alone are not recorded; their values are still in the row.
+      if (ch.op === 'update') inserts.push(ch.new!.map((v, i) => (v.t === 'undef' ? (row[cols[i]!] as SQLInputValue) : toSql(v))));
     }
   }
 
@@ -222,15 +235,19 @@ export function applyChangeset(db: DatabaseSync, cs: Changeset): void {
     }
   }
 
-  // Pass 2: drop trigger-made Recs rows that the recorded Recs inserts will replace.
-  for (const t of recs) {
-    const cols = columns(db, t);
+  // Pass 2: drop the Recs rows the changeset deletes and the trigger-made ones its inserts will replace.
+  for (const { t, cols, deletes } of plans) {
+    for (const old of deletes) {
+      const w = pkWhere(cols, t.pk, old);
+      db.prepare(`DELETE FROM Recs WHERE ${w.sql}`).run(...w.args);
+    }
+  }
+  for (const { cols, inserts } of plans) {
     const tIdx = cols.indexOf('rec_table');
     const iIdx = cols.indexOf('rec_id');
-    for (const ch of t.changes) {
-      if (ch.op !== 'insert') continue;
-      const rt = toSql(ch.new![tIdx]!);
-      const ri = toSql(ch.new![iIdx]!);
+    for (const row of inserts) {
+      const rt = row[tIdx]!;
+      const ri = row[iIdx]!;
       const exists = db.prepare('SELECT 1 FROM Recs WHERE rec_table = ? AND rec_id = ?').get(rt, ri);
       if (!exists) continue;
       const owner = tables.get(String(rt));
@@ -241,9 +258,14 @@ export function applyChangeset(db: DatabaseSync, cs: Changeset): void {
     }
   }
 
-  // Pass 3: apply recorded Recs changes.
-  for (const t of recs) {
-    const cols = columns(db, t);
-    for (const ch of t.changes) applyOne(db, t, cols, ch, objectTables);
+  // Pass 3: write the recorded Recs rows.
+  for (const { t, cols, inserts, updates } of plans) {
+    const idIdx = cols.indexOf('id');
+    const insert = db.prepare(`INSERT INTO Recs (${cols.map(quote).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+    for (const row of inserts) {
+      if (db.prepare('SELECT 1 FROM Recs WHERE id = ?').get(row[idIdx]!)) throw new ApplyConflictError('Recs: row already exists');
+      insert.run(...row);
+    }
+    for (const ch of updates) applyOne(db, t, cols, ch, objectTables);
   }
 }

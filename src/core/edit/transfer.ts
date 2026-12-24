@@ -1,20 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, stat } from 'node:fs/promises';
-import { dirname, extname } from 'node:path';
+import { extname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { openAtdb } from '../atdb/open.ts';
 import { RecTable } from '../atdb/rec-tables.ts';
 import { runOperation } from '../workspace/workspace.ts';
 import type { Workspace } from '../workspace/workspace.ts';
-import { sha256File } from '../hash.ts';
+import { isRodo } from '../platform.ts';
+import { ProjectError } from '../project/errors.ts';
+import { takeTree, writeTreeAs } from '../rodo/file.ts';
+import { isRich } from '../rodo/schema.ts';
+import { allChanges, headsOf, insertChange } from '../rodo/sign.ts';
+import { storeFor } from '../rodo/store.ts';
+import type { ScanStore } from '../rodo/store.ts';
+import { sameFile } from '../workspace/export.ts';
 import { eOrdFor, pOrdFor, repositionEvent } from '../workspace/event-order.ts';
 import { checkParticipation } from '../workspace/ops-event.ts';
 import { WorkspaceError } from '../workspace/errors.ts';
 import { pathKey } from '../../model/paths.ts';
-import { documentPath, saveCopyAs } from './files.ts';
-import type { Listings } from './files.ts';
+import { saveCopyAs } from './files.ts';
 
 type Row = Record<string, SQLInputValue>;
 
@@ -23,10 +27,16 @@ type Row = Record<string, SQLInputValue>;
  * at least one kept person takes part; documents, sources, places and clans nothing refers to go.
  * The new file gets its own Global.guid and srcguid = the source's guid, as Genery's export does.
  */
-export async function saveFiltered(ws: Workspace, currentFile: string, target: string, personGuids: readonly string[], opts: { replace?: boolean } = {}): Promise<{ persons: number; events: number }> {
+export async function saveFiltered(ws: Workspace, currentFile: string, target: string, personGuids: readonly string[], opts: { replace?: boolean } = {}): Promise<{ persons: number; events: number; missing: string[] }> {
   let result = { persons: 0, events: 0 };
-  await saveCopyAs(ws, currentFile, target, { ...opts, prepare: (tmp) => { result = filterPersons(tmp, personGuids); } });
-  return result;
+  let missing: string[] = [];
+  const prepare = (tmp: string): void => { result = filterPersons(tmp, personGuids); };
+  if (isRodo(currentFile) || isRodo(target)) {
+    if (await sameFile(target, currentFile)) throw new ProjectError('the target is the open file; use save');
+    const store = await storeFor(currentFile);
+    try { missing = (await writeTreeAs(ws.workFile, store, target, { ...opts, prepare })).missing; } finally { await store.close(); }
+  } else await saveCopyAs(ws, currentFile, target, { ...opts, prepare });
+  return { ...result, missing };
 }
 
 function filterPersons(file: string, personGuids: readonly string[]): { persons: number; events: number } {
@@ -54,6 +64,7 @@ function filterPersons(file: string, personGuids: readonly string[]): { persons:
     while (reach.reduce((n, s) => n + Number(s.run().changes), 0) > 0);
     for (const [table, t] of loose) db.exec(`DELETE FROM ${table} WHERE id NOT IN (SELECT id FROM live WHERE t = ${t})`);
     db.exec('DELETE FROM Log');
+    if (isRich(db)) forgetHistory(db);
     db.prepare('UPDATE Global SET srcguid = guid, guid = ?').run(randomUUID());
     db.exec('COMMIT; VACUUM');
     const count = (t: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
@@ -61,6 +72,14 @@ function filterPersons(file: string, personGuids: readonly string[]): { persons:
   } finally {
     db.close();
   }
+}
+
+/** Who set each value stays; earlier values and everything about those left out goes. */
+function forgetHistory(db: DatabaseSync): void {
+  const here = new Set((db.prepare('SELECT lower(hex(guid)) AS g FROM Recs').all() as { g: string }[]).map((r) => r.g));
+  const heads = headsOf(allChanges(db));
+  db.exec('DELETE FROM rodoslov_changes; DELETE FROM rodoslov_outside');
+  for (const [guid, slots] of heads) if (here.has(guid)) for (const r of slots.values()) insertChange(db, { ...r, parent: null, parent2: null, old: null, note: null });
 }
 
 export interface AddFromResult { opId: number | null; added: Record<string, number>; skipped: number; /** Participations left out because the role is taken here by someone else. */ conflicts: number; missingFiles: string[] }
@@ -81,7 +100,20 @@ const BUILTIN_MAX = 200;
  * «Добавить данные из…»: adds the objects of another Genery file. Like Genery, only adds: an
  * object whose guid is already here is left as it is. Guids, dates and levels come along.
  */
-export async function addFromFile(ws: Workspace, currentFile: string, otherFile: string): Promise<AddFromResult> {
+export async function addFromFile(ws: Workspace, currentFile: string, otherFile: string, sign?: Signer): Promise<AddFromResult> {
+  const [ours, theirs] = [await storeFor(currentFile), await storeFor(otherFile)];
+  try {
+    if (!isRodo(otherFile)) return await addFromTree(ws, ours, otherFile, theirs, sign);
+    return (await takeTree(otherFile, new Date(), (tree) => addFromTree(ws, ours, tree, theirs, sign))).result;
+  } finally {
+    await ours.close();
+    await theirs.close();
+  }
+}
+/** Wraps an operation that changes a tree to sign what it does. */
+export type Signer = <R>(db: DatabaseSync, fn: () => R) => R;
+
+async function addFromTree(ws: Workspace, ours: ScanStore, otherFile: string, theirs: ScanStore, sign?: Signer): Promise<AddFromResult> {
   const src = openAtdb(otherFile);
   const added: Record<string, number> = {};
   const newDocs: { from: string; to: string }[] = [];
@@ -90,8 +122,8 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
   try {
     const all = (sql: string) => src.db.prepare(sql).all() as Row[];
     const recs = new Map(all('SELECT * FROM Recs').map((r) => [`${r.rec_table}:${r.rec_id}`, r]));
-    const stored = await freeNames(ws, src.db, currentFile, otherFile);
-    const { op } = runOperation(ws, { actor: 'owner', kind: 'add-from', summary: 'Добавлены данные из файла' }, (db) => {
+    const stored = await freeNames(ws, src.db, ours, theirs);
+    const { op } = runOperation(ws, { actor: 'owner', kind: 'add-from', summary: 'Добавлены данные из файла' }, (db) => (sign ?? ((_db, fn) => fn()))(db, () => {
       const ids = new Map<string, number>();
       // Recs has no index on guid
       const mine = new Map((db.prepare('SELECT rec_table, rec_id, hex(guid) AS guid FROM Recs').all() as { rec_table: number; rec_id: number; guid: string }[]).map((r) => [`${r.rec_table}:${r.guid}`, r.rec_id]));
@@ -185,16 +217,13 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
       }
       // the dates came after the rows
       for (const e of placed) repositionEvent(db, e);
-    });
+    }));
     const missingFiles: string[] = [];
-    const seen: Listings = new Map();
     for (const d of newDocs) {
-      const from = documentPath(otherFile, d.from, seen);
-      const to = documentPath(currentFile, d.to, seen);
-      if (!from || !to || !existsSync(from)) { missingFiles.push(d.to); continue; }
-      if (existsSync(to)) { if (!(await sameContent(from, to))) missingFiles.push(d.to); continue; }
-      await mkdir(dirname(to), { recursive: true });
-      await copyFile(from, to, 1);
+      if (!theirs.has(d.from)) { missingFiles.push(d.to); continue; }
+      if (ours.has(d.to)) { if (!(await sameContent(theirs, d.from, ours, d.to))) missingFiles.push(d.to); continue; }
+      // the tree is already changed: one bad scan must not stop the others
+      try { await ours.put((await theirs.onDisk(d.from))!, d.to); } catch { missingFiles.push(d.to); }
     }
     return { opId: op?.id ?? null, added, skipped, conflicts, missingFiles };
   } finally {
@@ -202,13 +231,13 @@ export async function addFromFile(ws: Workspace, currentFile: string, otherFile:
   }
 }
 
-const sameContent = async (a: string, b: string): Promise<boolean> => (await stat(a)).size === (await stat(b)).size && (await sha256File(a)) === (await sha256File(b));
+const sameContent = async (a: ScanStore, x: string, b: ScanStore, y: string): Promise<boolean> => { const h = await a.sha256(x); return h !== null && h === (await b.sha256(y)); };
 
 /**
  * New stored names for documents whose name is taken here: by a file, or by a record whose file is
  * lost. A scan must never turn into another one, so only equal contents may share a name.
  */
-async function freeNames(ws: Workspace, other: DatabaseSync, currentFile: string, otherFile: string): Promise<Map<string, string>> {
+async function freeNames(ws: Workspace, other: DatabaseSync, mine: ScanStore, their: ScanStore): Promise<Map<string, string>> {
   const docs = (db: DatabaseSync) => db.prepare(`SELECT d.path, hex(r.guid) AS guid FROM Documents d JOIN Recs r ON r.rec_table = ${RecTable.Document} AND r.rec_id = d.id`).all() as { path: string; guid: string }[];
   const own = new DatabaseSync(ws.workFile, { readOnly: true });
   let ours: { path: string; guid: string }[];
@@ -218,17 +247,14 @@ async function freeNames(ws: Workspace, other: DatabaseSync, currentFile: string
   const theirs = docs(other);
   const used = new Set([...taken, ...theirs.map((d) => pathKey(d.path))]);
   const out = new Map<string, string>();
-  const seen: Listings = new Map();
   for (const { path, guid } of theirs) {
     if (known.has(guid) || out.has(path)) continue;
-    const from = documentPath(otherFile, path, seen);
-    const to = documentPath(currentFile, path, seen);
-    if (!from || !to || (!taken.has(pathKey(path)) && !existsSync(to))) continue;
-    if (existsSync(from) && existsSync(to) && (await sameContent(from, to))) continue;
+    if (!taken.has(pathKey(path)) && !mine.has(path)) continue;
+    if (their.has(path) && mine.has(path) && (await sameContent(their, path, mine, path))) continue;
     const ext = extname(path);
     const stem = path.slice(0, path.length - ext.length);
     let name = '';
-    for (let n = 2; name === '' || used.has(pathKey(name)) || existsSync(documentPath(currentFile, name, seen)!); n++) name = `${stem} (${n})${ext}`;
+    for (let n = 2; name === '' || used.has(pathKey(name)) || mine.has(name); n++) name = `${stem} (${n})${ext}`;
     used.add(pathKey(name));
     out.set(path, name);
   }

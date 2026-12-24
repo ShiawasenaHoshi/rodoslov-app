@@ -1,9 +1,12 @@
 import type { GDate } from '../core/atdb/dates.ts';
+import { refsIn } from '../core/rodo/facts.ts';
+import type { Author, HumanFact } from '../core/rodo/sign.ts';
 import { runChecks } from '../model/checks.ts';
 import { parseRuDate } from '../model/date-parse.ts';
 import { yearsOf } from '../model/dates-util.ts';
 import { Draft } from '../model/draft.ts';
 import type { Edit, EditValue, Target } from '../model/edits.ts';
+import { authorText, dayText, guidTitle, slotLabel, valueText } from '../model/fact-text.ts';
 import { coordsOf, F, numberOf, T } from '../model/fields.ts';
 import { relationship } from '../model/kinship.ts';
 import type { FieldInfo, Model } from '../model/model.ts';
@@ -26,7 +29,15 @@ export interface AssistantHost {
   busy(): boolean;
   /** Asks the user in the window, every time. Throws a Refusal unless the answer is yes. */
   confirm(question: string, detail: string): Promise<void>;
-  apply(summary: string, edits: Edit[]): Promise<Record<string, string>>;
+  apply(summary: string, edits: Edit[], agreed?: { reasons: string }): Promise<Record<string, string>>;
+  /** Human decisions these edits would change; none in a file that does not keep who set what. */
+  touched?(edits: Edit[]): readonly HumanFact[];
+  /** Like confirm, but about the user's own earlier decision: leaving it as it is comes first. */
+  confirmOver?(question: string, detail: string): Promise<void>;
+  /** Object guid → slot → who set it. */
+  authors?(): Readonly<Record<string, Readonly<Record<string, Author>>>>;
+  /** The last edit was proposed by an assistant and became the user's own decision. */
+  agreedLast?(): boolean;
   undo(): Promise<void>;
   save(): Promise<void>;
   show(table: number, guid: string): void;
@@ -115,6 +126,29 @@ function record(m: Model, table: number, id: number): string {
   list('Источники', sources(table, id));
   list('Документы', documents(table, id));
   return out.join('\n');
+}
+
+/** Who set what in a record, its events and links included. */
+function signatures(m: Model, guid: string, table: number, id: number, authors: Readonly<Record<string, Readonly<Record<string, Author>>>>): string {
+  const guids = [guid, ...(table === T.Person ? m.eventsOf(id) : table === T.Event ? m.participants(id) : []).flatMap((p) => (table === T.Person ? [m.guidOf(T.Event, p.eventId)!, p.meta.guid] : [p.meta.guid]))];
+  const rows = guids.flatMap((g) => {
+    const by = new Map<string, string[]>();
+    for (const [slot, a] of Object.entries(authors[g] ?? {})) { const k = `${authorText(a)}, ${dayText(a.at)}`; by.set(k, [...(by.get(k) ?? []), slotLabel([m], slot)]); }
+    return [...by].map(([who, what]) => `- ${g === guid ? '' : `${guidTitle([m], g)}: `}${[...new Set(what)].join(', ')} — ${who}`);
+  });
+  return rows.length ? `\nКто поставил (остальное пришло с импортом, автор неизвестен):\n${rows.join('\n')}` : '';
+}
+/** What the human had decided, one line per value. */
+function decisions(m: Model, facts: readonly HumanFact[]): string {
+  const rows = facts.map(({ change: c, set }) => {
+    const gone = c.slot === 'x' && c.new === null;
+    const was = valueText([m], set.slot, set.new);
+    const by = `(${authorText(set)}, ${dayText(set.at)})`;
+    if (c.slot === 'x' && c.new !== null) return `• ${refsIn(c.new).map((g) => m.meta(g) && guidTitle([m], g)).filter(Boolean).join(' — ') || 'Событие'}: связь убрана → вернуть ${by}`;
+    const flat = (t: string): string => { const x = t.replaceAll(/\s*\n\s*/g, ' ⏎ '); return x.length > 200 ? `${x.slice(0, 200)}…` : x; };
+    return `• ${guidTitle([m], c.guid)}. ${slotLabel([m], set.slot)}: ${was === '' ? 'пусто' : `«${flat(was)}»`}${gone ? ' → удалить' : ` → ${c.new === null ? 'пусто' : `«${flat(valueText([m], c.slot, c.new))}»`}`} ${by}`;
+  });
+  return rows.length > 15 ? [...rows.slice(0, 15), `… и ещё: ${rows.length - 15}`].join('\n') : rows.join('\n');
 }
 
 const within = (d: GDate | null, from: unknown, to: unknown): boolean => {
@@ -410,7 +444,7 @@ function answer(m: Model, h: AssistantHost, tool: string, a: Args): string {
         ...(main === undefined ? [] : [`Отмечен звёздочкой: ${person(m, main)}`]), h.canEdit() ? 'Правки разрешены, каждую пользователь подтверждает в окне Родослова.' : 'Доступ только для чтения.'].join('\n');
     }
     case 'search_tree': return page(searchOf(m)(String(a.query), 1000), a, (x) => `${KINDS[x.table]}: ${x.title}${x.subtitle && x.table !== T.Place ? ` (${x.subtitle})` : ''} ${ref(m, x.table, x.id)}`, 'Ничего не найдено.');
-    case 'get_record': { const r = find(m, a.id); return record(m, r.table, r.id); }
+    case 'get_record': { const r = find(m, a.id); return record(m, r.table, r.id) + signatures(m, r.guid, r.table, r.id, h.authors?.() ?? {}); }
     case 'list_people': return listPeople(m, a);
     case 'list_events': return listEvents(m, a);
     case 'list_relatives': return relatives(m, a);
@@ -442,6 +476,7 @@ export async function callTool(h: AssistantHost, name: string, args: unknown): P
   if (name === 'undo_last') {
     const last = h.file().undo;
     if (!last?.startsWith(MARK)) return no(last ? `Последняя правка сделана не помощником («${last}»). Её можно отменить в самом Родослове.` : 'Отменять нечего.');
+    if (h.agreedLast?.()) no(`Эту правку пользователь принял как своё решение («${last.slice(MARK.length)}»), помощник её не отменяет. Её можно отменить в самом Родослове.`);
     await h.confirm('Помощник просит отменить свою правку. Отменить?', last.slice(MARK.length));
     await h.undo();
     return `Отменено: ${last.slice(MARK.length)}.`;
@@ -449,6 +484,19 @@ export async function callTool(h: AssistantHost, name: string, args: unknown): P
   const m = h.model();
   const change = CHANGES[name]!(m, a);
   if (change.edits.length === 0) no('Не указано, что менять.');
+  const over = h.touched?.(change.edits) ?? [];
+  if (over.length > 0) {
+    const reasons = typeof a.reasons === 'string' ? a.reasons.trim() : '';
+    const list = decisions(m, over);
+    if (reasons === '') no(`Это поставил человек, и сам помощник такое не меняет. Ничего не сделано.\n${list}\nСкажите пользователю, что стоит сейчас, что вы предлагаете и почему. Если он готов это рассмотреть, повторите вызов и изложите доводы в reasons: Родослов покажет их и спросит.`);
+    // the user signs these words, so all of them are shown, and marked so that they cannot pass for the program's own
+    const lines = reasons.split(/[\r\n\u2028\u2029]+/).map((l) => l.trim()).filter(Boolean);
+    if (reasons.length > 1500 || lines.length > 20) no('Доводы слишком длинные: в окно помещается до 1500 знаков и 20 строк. Ничего не сделано, повторите короче.');
+    const ask = h.confirmOver ?? h.confirm;
+    await ask('Помощник предлагает изменить то, что поставил человек', `Стоит сейчас и что предлагается:\n${list}\n\nДоводы помощника:\n${lines.map((l) => `› ${l}`).join('\n')}\n\nВся правка:\n${preview(m, change.edits)}`);
+    const made = await h.apply(MARK + change.summary, change.edits, { reasons: lines.join('\n') });
+    return cut(`${change.done(h.model(), made)}\nПользователь согласился, решение записано за ним. Правка ещё не сохранена в файл.`);
+  }
   await h.confirm(name === 'delete_record' ? 'Помощник просит удалить запись. Удалить?' : 'Помощник просит изменить древо. Внести правку?', preview(m, change.edits));
   const refs = await h.apply(MARK + change.summary, change.edits);
   return cut(`${change.done(h.model(), refs)}\nПравка ещё не сохранена в файл.`);

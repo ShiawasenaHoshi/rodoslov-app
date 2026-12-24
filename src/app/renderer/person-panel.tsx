@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { DocumentLink } from '../../core/atdb/genery-layer.ts';
+import { AiMark } from './authors.tsx';
 import { coupleEvents, dossier, eventWording, lifeWording, otherEvents, familiesOf, parentsNote, proofOf } from '../../model/dossier.ts';
 import type { SourceCard, SourceRecord } from '../../model/dossier.ts';
 import { F, T } from '../../model/fields.ts';
@@ -33,7 +34,7 @@ function EventRow({ id, person, label }: { id: number | null; person: number; la
   if (id === null) return <div><dt>{label}</dt><dd>—</dd></div>;
   const { text, more } = eventWording(m, id);
   const others = m.participants(id).filter((x) => x.personId !== person && ![2, 3].includes(x.roleId)).map((x) => `${m.roleName(x.roleId, m.persons.get(x.personId)?.sex ?? null).toLowerCase()}: ${m.fullName(x.personId)}`);
-  return <div className="event-row"><dt>{label}</dt><dd><button className="event" title="Открыть событие" onClick={() => show({ kind: 'card', table: T.Event, guid: m.guidOf(T.Event, id)! })}>{text || (more ? '' : 'без даты')}
+  return <div className="event-row"><dt>{label}</dt><dd><button className="event" title="Открыть событие" onClick={() => show({ kind: 'card', table: T.Event, guid: m.guidOf(T.Event, id)! })}>{text || (more ? '' : 'без даты')}<AiMark guid={m.guidOf(T.Event, id) ?? null} slot={`f:${F.EventDate}`} />
     {[more, others.join('; ')].filter(Boolean).map((x, i) => <span key={i} className="muted small">{x}</span>)}</button><MenuButton title="Действия с событием" items={() => menu(id)} /></dd></div>;
 }
 function Couple({ pair, person }: { pair: Pair; person: number }) {

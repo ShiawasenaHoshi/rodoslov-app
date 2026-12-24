@@ -4,7 +4,7 @@ import type { ApiName, Reply } from '../bridge.ts';
 const NAMES: ApiName[] = [
   'info', 'setSetting', 'connectAssistant', 'openGemini', 'copyText', 'current', 'open', 'create', 'save', 'saveAs', 'saveFiltered', 'addFrom', 'close', 'apply', 'undo', 'redo', 'history',
   'pickDocuments', 'importDropped', 'subfolders', 'storedFiles', 'setCardOpen', 'openDocument', 'revealDocument', 'archive', 'restore', 'pickBytes', 'copyGedcomFiles', 'exportText', 'exportPdf',
-  'exportPng', 'print', 'openExternal', 'nativeEdit',
+  'exportPng', 'changesOf', 'confirm', 'toRodo', 'exportAtdb', 'mergePick', 'mergeStart', 'mergeCreate', 'mergeClose', 'print', 'openExternal', 'nativeEdit',
 ];
 
 async function call(name: ApiName, args: unknown[]): Promise<unknown> {
@@ -24,4 +24,5 @@ contextBridge.exposeInMainWorld('rodoslov', {
   onMenu: on('menu'),
   onState: on('state'),
   onAssistant: on('assistant'),
+  onProgress: on('progress'),
 });

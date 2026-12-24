@@ -34,6 +34,8 @@ const lines = (text: string | null): string => (text ?? '').replaceAll('\r\n', '
 
 /** Indexed read-only view of a Genery file. Ids here are Genery's row ids, valid for one snapshot. */
 export class Model {
+  /** Guids of records with values an AI has set and no human has confirmed; only a `.rodo` knows. */
+  unconfirmed: ReadonlySet<string> = new Set();
   readonly layer: GeneryLayer;
   readonly persons = new Map<number, { id: number; guid: string; sex: number | null; meta: RecMeta }>();
   readonly events = new Map<number, { id: number; guid: string; type: number; meta: RecMeta }>();

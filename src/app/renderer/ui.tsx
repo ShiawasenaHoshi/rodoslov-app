@@ -88,8 +88,9 @@ export function Dialog({ title, children, footer, onClose, wide, onSubmit, unsav
     // the browser would focus the close button; Enter there would throw the form away
     if (document.activeElement?.closest('header')) (d.querySelector<HTMLElement>('.dialog-body input:not([type=checkbox], [type=radio]), .dialog-body textarea') ?? d).focus();
   }, []);
-  const body = <><header><h2>{title}</h2><Btn icon="close" kind="ghost" title="Закрыть" onClick={onClose} /></header><div className="dialog-body">{children}</div>{footer && <footer>{footer}</footer>}</>;
-  return <dialog ref={ref} tabIndex={-1} className={wide === 'full' ? 'full' : wide ? 'wide' : ''} 
+  const name = useId();
+  const body = <><header><h2 id={name}>{title}</h2><Btn icon="close" kind="ghost" title="Закрыть" onClick={onClose} /></header><div className="dialog-body">{children}</div>{footer && <footer>{footer}</footer>}</>;
+  return <dialog ref={ref} tabIndex={-1} aria-labelledby={name} className={wide === 'full' ? 'full' : wide ? 'wide' : ''} 
     onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); onClose(); } }}
     onCancel={(e) => { e.preventDefault(); if (e.target === e.currentTarget) onClose(); }}
     // the browser may refuse to keep a dialog open; ours closes only by leaving the page

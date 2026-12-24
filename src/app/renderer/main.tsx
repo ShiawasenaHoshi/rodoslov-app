@@ -6,7 +6,11 @@ import { AppProvider } from './store.tsx';
 import './styles.css';
 
 document.documentElement.dataset.os = isMac ? 'mac' : 'other';
-const info = await bridge.info();
+const info = await bridge.info().catch((e: unknown) => {
+  // an empty window would say nothing
+  document.getElementById('root')!.textContent = `Родослов не смог запуститься. ${e instanceof Error ? e.message : String(e)}`;
+  throw e;
+});
 let initial = null;
 let problem: string | null = null;
 try {

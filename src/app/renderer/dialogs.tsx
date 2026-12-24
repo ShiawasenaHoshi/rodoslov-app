@@ -5,6 +5,7 @@ import { relationship } from '../../model/kinship.ts';
 import { makeSearch } from '../../model/search.ts';
 import type { HistoryItem } from '../bridge.ts';
 import { bridge } from '../bridge-client.ts';
+import { SignatureRow } from './authors.tsx';
 import { eventTypeOptions, stamp, useOptions } from './cards.tsx';
 import { PersonLink } from './inspector.tsx';
 import { isMac } from './os.ts';
@@ -73,6 +74,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   return <Dialog title="Настройки" wide onClose={onClose} footer={<><span className="grow" /><Btn kind="primary" onClick={onClose}>Готово</Btn></>}>
     <Row label="Оформление"><Segmented label="Оформление" value={setting('theme', 'auto')} options={[['auto', 'Как в системе'], ['light', 'Светлое'], ['dark', 'Тёмное']]} onChange={(v) => setSetting('theme', v)} /></Row>
     <Row label="Размер текста"><Segmented label="Размер текста" value={setting('zoom', 100)} options={[[90, 'Мелкий'], [100, 'Обычный'], [115, 'Крупный'], [130, 'Очень крупный']]} onChange={(v) => setSetting('zoom', v)} /></Row>
+    <SignatureRow />
     <Row label="Карточка"><Check value={setting('allFields', false)} onChange={(v) => setSetting('allFields', v)}>Всегда показывать все поля человека</Check></Row>
     <Row label="При запуске"><Check value={setting('reopen', true)} onChange={(v) => setSetting('reopen', v)}>Открывать последний файл</Check></Row>
     <Row label="Помощник"><Segmented label="Помощник" value={access} options={[['off', 'Выключен'], ['read', 'Отвечает'], ['edit', 'Отвечает и правит']]} onChange={(v) => setSetting('assistant', v)} /></Row>

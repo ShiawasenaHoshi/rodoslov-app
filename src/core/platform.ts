@@ -1,5 +1,6 @@
 import { renameSync } from 'node:fs';
-import { rename } from 'node:fs/promises';
+import { rename, rm } from 'node:fs/promises';
+import { extname } from 'node:path';
 
 export const isWindows = process.platform === 'win32';
 
@@ -17,6 +18,8 @@ export async function move(from: string, to: string): Promise<void> {
     }
   }
 }
+/** Clears away what is no longer needed; what cannot go now does not spoil the work that is done. */
+export const sweep = (path: string): Promise<void> => rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
 export function moveSync(from: string, to: string): void {
   for (let n = 1; ; n++) {
     try { return renameSync(from, to); } catch (e) {
@@ -34,3 +37,6 @@ export function diskName(stored: string, windows = isWindows): string {
   if (!windows) return stored;
   return stored.split('/').map((s) => (s === '.' || s === '..' ? s : s.replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, (t) => '_'.repeat(t.length)))).join('/');
 }
+
+/** A tree with its scans in one file; anything else is an `.atdb` with a folder beside it. */
+export const isRodo = (path: string): boolean => extname(path).toLowerCase() === '.rodo';

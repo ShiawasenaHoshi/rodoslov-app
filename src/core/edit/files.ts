@@ -7,7 +7,7 @@ import { openAtdb } from '../atdb/open.ts';
 import { readGeneryLayer } from '../atdb/read-layer.ts';
 import type { GeneryLayer } from '../atdb/genery-layer.ts';
 import { pathKey } from '../../model/paths.ts';
-import { diskName, move, toStored } from '../platform.ts';
+import { diskName, isRodo, move, toStored } from '../platform.ts';
 import { ProjectError } from '../project/errors.ts';
 import { foreignLockHolder } from '../atdb/genery-lock.ts';
 import { lockedCopy, fkViolations, sameFile, verify } from '../workspace/export.ts';
@@ -16,9 +16,10 @@ import type { OpRecord, Workspace } from '../workspace/workspace.ts';
 import { sidecarFor } from '../workspace/session.ts';
 import { pack, unpack } from './zip.ts';
 
-/** Genery keeps attached files in `<name>.files/` next to `<name>.atdb`. */
+/** Genery keeps attached files in `<name>.files/` next to `<name>.atdb`; those of a `.rodo` are inside it, and new ones wait here for a save. */
 export function filesDirFor(atdb: string, seen: Listings = new Map()): string {
   const p = resolve(atdb);
+  if (isRodo(p)) return join(sidecarFor(p), 'files');
   const dir = `${p.slice(0, p.length - extname(p).length)}.files`;
   return LOOSE && !existsSync(dir) ? (find(dirname(dir), [basename(dir)], seen) ?? dir) : dir;
 }
@@ -119,13 +120,14 @@ export interface Snapshot {
   previews: string[];
 }
 
-export function readSnapshot(atdbForFiles: string, dbFile: string): Snapshot {
+export function readSnapshot(atdbForFiles: string, dbFile: string, missing?: (paths: readonly string[]) => string[]): Snapshot {
   const h = openAtdb(dbFile);
   try {
     const layer = readGeneryLayer(h);
     const g = h.db.prepare('SELECT guid FROM Global LIMIT 1').get() as { guid: string | null } | undefined;
     const seen: Listings = new Map();
-    const missingFiles = layer.documents.map((d) => d.path).filter((p) => {
+    const paths = layer.documents.map((d) => d.path);
+    const missingFiles = missing ? missing(paths) : paths.filter((p) => {
       const abs = documentPath(atdbForFiles, p, seen);
       return abs === null || !existsSync(abs);
     });
@@ -224,7 +226,7 @@ async function copyNamedFiles(db: string, atdb: string, dir: string): Promise<vo
 }
 
 /** Renames a file or folder out of the way; nothing is deleted. */
-async function setAside(path: string, now = new Date()): Promise<void> {
+export async function setAside(path: string, now = new Date()): Promise<void> {
   if (existsSync(path)) await move(path, `${path}.old-${now.toISOString().replaceAll(':', '-')}`);
 }
 
@@ -256,15 +258,15 @@ export async function createArchive(atdb: string, zip: string): Promise<void> {
   }
 }
 
-/** Unpacks an archive into a new folder and returns the .atdb inside it. */
+/** Unpacks an archive into a new folder and returns the tree inside it. */
 export async function restoreArchive(zip: string, intoDir: string): Promise<string> {
   let target = join(intoDir, basename(zip, extname(zip)));
   for (let n = 2; existsSync(target); n++) target = join(intoDir, `${basename(zip, extname(zip))} (${n})`);
   await mkdir(target);
   await unpack(zip, target);
-  const found = (await filesUnder(target)).filter((f) => f.toLowerCase().endsWith('.atdb'))
+  const found = (await filesUnder(target)).filter((f) => /\.(atdb|rodo)$/i.test(f))
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
-  if (!found) throw new ProjectError('no .atdb file in the archive');
+  if (!found) throw new ProjectError('no tree in the archive');
   return join(target, found);
 }
 

@@ -39,10 +39,15 @@ async function ask(tool: string, args: unknown, stop: AbortSignal): Promise<{ ok
     s.on('data', (d: string) => { got += d; if (got.endsWith('\n')) { s.end(); ok(JSON.parse(got) as { ok: boolean; text: string }); } });
     s.on('error', fail);
     s.on('close', () => fail(new Error('Родослов закрылся, не ответив. Проверьте в его окне, внесена ли правка.')));
-    s.write(`${JSON.stringify({ tool, args })}\n`);
+    s.write(`${JSON.stringify({ tool, args, client })}\n`);
   });
 }
 
+/** What the program on the other side calls itself: its edits are signed with it. */
+/** Programs name themselves «claude-ai» or «gemini-cli-mcp-client»; a name is only a label, that it is an AI is known from the way in. */
+const KNOWN: readonly (readonly [RegExp, string])[] = [[/^claude[-_ ]?code/i, 'Claude Code'], [/^(claude|anthropic)/i, 'Claude'], [/^gemini/i, 'Gemini'], [/^(chatgpt|openai|codex)/i, 'ChatGPT'], [/^cursor/i, 'Cursor']];
+const clientName = (said: string): string => KNOWN.find(([re]) => re.test(said))?.[1] ?? (process.env.RODOSLOV_CLIENT || said.replace(/\s+/g, ' ').trim().slice(0, 60));
+let client = clientName('');
 const send = (m: object): void => { process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`); };
 const calls = new Map<string | number, AbortController>();
 interface Message { id?: string | number; method?: string; params?: Record<string, unknown> }
@@ -51,6 +56,8 @@ async function handle({ id, method, params = {} }: Message): Promise<void> {
   // notifications and answers need no reply
   if (id === undefined || method === undefined) return;
   if (method === 'initialize') {
+    const info = params.clientInfo as { name?: unknown; title?: unknown } | undefined;
+    client = clientName(String(info?.title ?? info?.name ?? ''));
     const asked = String(params.protocolVersion);
     send({ id, result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: 'rodoslov', title: 'Родослов', version: '1.0.0' }, instructions: INSTRUCTIONS } });
   } else if (method === 'ping') send({ id, result: {} });

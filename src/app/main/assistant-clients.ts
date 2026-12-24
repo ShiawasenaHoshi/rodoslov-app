@@ -54,7 +54,7 @@ const quote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
 export async function prepareGemini(home: string, app: { bundle: string; exe: string; server: string; version: string; socket: string }): Promise<void> {
   const dir = geminiDir(home);
   const mark = join(dir, 'version');
-  const stamp = `${app.version}\n${app.bundle}\n${app.socket}\n`;
+  const stamp = `${app.version}\n${app.bundle}\n${app.socket}\nnamed\n`;
   if (existsSync(geminiLauncher(home)) && existsSync(mark) && readFileSync(mark, 'utf8') === stamp) return;
   mkdirSync(dir, { recursive: true });
   const fresh = join(dir, 'runtime.new');
@@ -65,7 +65,7 @@ export async function prepareGemini(home: string, app: { bundle: string; exe: st
   rmSync(runtime, { recursive: true, force: true });
   renameSync(fresh, runtime);
   const inCopy = (path: string): string => quote(join(runtime, path.slice(app.bundle.length)));
-  writeFileSync(geminiLauncher(home), `#!/bin/sh\n# Made by Rodoslov: lets Gemini for Mac talk to its window.\nexport ELECTRON_RUN_AS_NODE=1\nexport RODOSLOV_SOCKET=${quote(app.socket)}\nexec ${inCopy(app.exe)} ${inCopy(app.server)}\n`, { mode: 0o755 });
+  writeFileSync(geminiLauncher(home), `#!/bin/sh\n# Made by Rodoslov: lets Gemini for Mac talk to its window.\nexport ELECTRON_RUN_AS_NODE=1\nexport RODOSLOV_CLIENT=Gemini\nexport RODOSLOV_SOCKET=${quote(app.socket)}\nexec ${inCopy(app.exe)} ${inCopy(app.server)}\n`, { mode: 0o755 });
   // macOS checks a new copy on its first start, which takes seconds: longer than Gemini may wait
   const first = run(geminiLauncher(home), [], { timeout: 60_000 });
   first.child.stdin?.end();

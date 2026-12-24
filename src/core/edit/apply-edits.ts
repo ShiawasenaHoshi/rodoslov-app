@@ -1,3 +1,5 @@
+import { HumanFactError, signed, UNKNOWN } from '../rodo/sign.ts';
+import type { HumanFact, Signature } from '../rodo/sign.ts';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { RecTable } from '../atdb/rec-tables.ts';
 import { WorkspaceError } from '../workspace/errors.ts';
@@ -604,18 +606,36 @@ class Batch {
 }
 
 /** Runs the edits as one journal operation: all of them or none. */
-export function applyEdits(ws: Workspace, batch: EditBatch, now?: Date, actor: 'owner' | 'agent' = 'owner'): EditResult {
+export interface By { by?: Signature | undefined; /** The human who allowed an assistant to change human facts. */ agreed?: Signature | undefined }
+export function applyEdits(ws: Workspace, batch: EditBatch, now?: Date, actor: 'owner' | 'agent' = 'owner', { by, agreed }: By = {}): EditResult {
+  const at = now ?? new Date();
+  // whoever does not say who they are is not taken for a human
+  const who = by ?? (actor === 'agent' ? { kind: 'ai' as const, name: '', how: 'assistant' as const } : UNKNOWN);
   const { result, op } = runOperation(
     ws,
     { actor, kind: 'edit', summary: batch.summary },
-    (db) => {
+    (db) => signed(db, who, at, agreed ? { agreed } : {}, () => {
       const b = new Batch(db);
       for (const e of batch.edits) b.apply(e);
       b.finish();
       return b.refs;
-    },
-    now,
+    }),
+    at,
   );
   return { opId: op?.id ?? null, refs: result };
 }
 
+/** Which human decisions an assistant's edit would change; nothing is written. */
+export function humanFactsTouched(ws: Workspace, batch: EditBatch): HumanFact[] {
+  const over = new Error('dry run');
+  try {
+    runOperation(ws, { actor: 'agent', kind: 'edit', summary: '' }, (db) => {
+      signed(db, { kind: 'ai', name: '', how: 'assistant' }, new Date(), {}, () => { const b = new Batch(db); for (const e of batch.edits) b.apply(e); b.finish(); });
+      throw over;
+    });
+  } catch (e) {
+    if (e instanceof HumanFactError) return [...e.facts];
+    if (e !== over) throw e;
+  }
+  return [];
+}

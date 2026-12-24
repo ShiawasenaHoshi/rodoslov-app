@@ -44,6 +44,8 @@ export async function createProjectFromAtdb(
   atdbPath: string,
   projectDir: string,
   now: Date = new Date(),
+  /** The file the user knows, when `atdbPath` is a copy taken out of it. */
+  from: string = atdbPath,
 ): Promise<Project> {
   const source = resolve(atdbPath);
   openAtdb(source).close(); // validates format and schema version
@@ -54,9 +56,9 @@ export async function createProjectFromAtdb(
   await chmod(baseFile, 0o444);
   const [srcSha, baseSha] = await Promise.all([sha256File(source), sha256File(baseFile)]);
   if (srcSha !== baseSha) throw new ProjectError('copy of the source differs from the source');
-  const { dir: srcDir, name } = parse(source);
+  const { dir: srcDir, name } = parse(resolve(from));
   const base: BaseInfo = {
-    sourcePath: source,
+    sourcePath: resolve(from),
     sha256: baseSha,
     sizeBytes: (await stat(baseFile)).size,
     importedAt: now.toISOString(),

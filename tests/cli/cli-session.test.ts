@@ -20,6 +20,9 @@ async function cli(...args: string[]): Promise<{ code: number; json: any }> {
 }
 
 describe('rodoslov open / --file / save / close', () => {
+  it('leaves .rodo files to the window, where changes are signed', async () => {
+    for (const args of [['open', 'x.rodo'], ['save', 'x.rodo'], ['close', 'x.rodo'], ['add-person', '--sex', 'm', '--file', 'x.rodo', '--confirm']]) expect((await cli(...args)).json.error.message).toMatch(/edits \.atdb files only/);
+  });
   it('edits an opened file in place', async () => {
     const file = join(await makeTempDir(), 'Pushkin.atdb');
     await copyFile(sampleTree(), file);

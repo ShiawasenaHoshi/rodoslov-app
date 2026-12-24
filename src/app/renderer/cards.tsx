@@ -5,6 +5,8 @@ import type { Edit, EditCols, Target } from '../../model/edits.ts';
 import { Draft, TABLE_NAME } from '../../model/draft.ts';
 import { coordsOf, F, FIRST_USER_ID, numberOf, T } from '../../model/fields.ts';
 import type { FieldInfo, Model } from '../../model/model.ts';
+import { heldBy, isBlank, marriageEdits, marriagesOf, NO_EVENT } from '../../model/marriages.ts';
+import type { Marriage, MarriageKind } from '../../model/marriages.ts';
 import { patronymicFrom, surnameFor } from '../../model/names-ru.ts';
 import { bridge } from '../bridge-client.ts';
 import { useDoc } from './store.tsx';
@@ -76,6 +78,39 @@ export function FieldInput({ m, f, value, onChange, suggest }: { m: Model; f: Fi
   </>;
 }
 
+const KIND_NAMES: readonly (readonly [MarriageKind, string])[] = [[3, 'Свадьба'], [37, 'Венчание'], [31, 'Неофициальный брак']];
+let made = 0;
+const newMarriage = (): Marriage => ({ key: `n${++made}`, spouse: null, kind: 3, wedding: NO_EVENT, divorced: false, divorce: NO_EVENT });
+/** «Браки и разводы», the same for men and women: the couple's own events, so the spouse's card shows them too. */
+function Marriages({ m, rows, sex, self, fixed, options, onChange, onBad }: { m: Model; rows: Marriage[]; sex: number; self: number | null; fixed: boolean; options: ReturnType<typeof useOptions>; onChange: (r: Marriage[]) => void; onBad: (key: string, bad: boolean) => void }) {
+  const { show: ask } = useDoc();
+  const put = (r: Marriage) => onChange(rows.map((x) => (x.key === r.key ? r : x)));
+  /** Asks first when more than a date and a place would go. */
+  const letGo = (events: (number | null)[], title: string, run: () => void) => {
+    const held = [...new Set(events.flatMap((e) => (e === null ? [] : heldBy(m, e).split(', ').filter(Boolean))))].join(', ');
+    if (held) ask({ kind: 'confirm', title, text: `К записи привязано: ${held}. После сохранения карточки это пропадёт вместе с ней.`, ok: 'Убрать', danger: true, run }); else run();
+  };
+  return <><h4>Браки и разводы</h4>
+    {rows.map((r, i) => {
+      const spouse = r.spouse && 'id' in r.spouse ? r.spouse.id : null;
+      const known = spouse !== null && !r.key.startsWith('n');
+      const n = rows.length > 1 ? ` ${i + 1}` : '';
+      const place = (label: string, e: 'wedding' | 'divorce') => <Picker label={`${label}${n}`} value={r[e].place} options={options(T.Place)} canCreate placeholder="Губерния, уезд, село" onChange={(p) => put({ ...r, [e]: { ...r[e], place: p } })} />;
+      const date = (e: 'wedding' | 'divorce') => <DateInput value={r[e].date} onChange={(d) => { onBad(`${r.key} ${e}`, d.bad); put({ ...r, [e]: { ...r[e], date: d.date } }); }} />;
+      return <div className="marriage" key={r.key} role="group" aria-label={`Брак${n}`}>
+        <Row label="Супруг(а)"><div className="inline">{known || (fixed && i === 0) ? <strong className="grow">{m.fullName(spouse!)}</strong>
+          : <Picker label={`Супруг(а)${n}`} value={r.spouse} options={options(T.Person, sex === 1 ? 2 : sex === 2 ? 1 : undefined).filter((o) => o.id !== self)} canCreate placeholder="Фамилия Имя Отчество, можно не заполнять" onChange={(p) => put({ ...r, spouse: p })} />}
+          {!(fixed && i === 0) && !r.key.startsWith('p') && <Btn icon="close" kind="ghost" title={`Убрать брак${n}`} onClick={() => letGo([r.wedding.event, r.divorce.event], 'Убрать этот брак?', () => { onBad(`${r.key} wedding`, false); onBad(`${r.key} divorce`, false); onChange(rows.filter((x) => x.key !== r.key)); })} />}</div></Row>
+        <Row label="Брак" {...(r.wedding.event !== null ? { hint: 'Чтобы сменить вид, уберите этот брак и добавьте новый' } : {})}>{r.wedding.event !== null ? <span className="fixed">{KIND_NAMES.find(([k]) => k === r.kind)![1]}</span>
+          : <Segmented label={`Вид брака${n}`} value={r.kind ?? 0} options={[...KIND_NAMES, ...(r.key.startsWith('n') ? [] : [[0, 'Не записан'] as const])]} onChange={(k) => { if (k === 0) onBad(`${r.key} wedding`, false); put({ ...r, kind: k === 0 ? null : (k as MarriageKind), ...(k === 0 ? { wedding: NO_EVENT } : {}) }); }} />}</Row>
+        {r.kind !== null && <><Row label="Дата">{date('wedding')}</Row><Row label="Место">{place('Место брака', 'wedding')}</Row></>}
+        <Row label=""><Check value={r.divorced} onChange={(on) => { if (on) put({ ...r, divorced: true }); else letGo([r.divorce.event], 'Убрать развод?', () => { onBad(`${r.key} divorce`, false); put({ ...r, divorced: false, divorce: NO_EVENT }); }); }}>Развод</Check></Row>
+        {r.divorced && <><Row label="Дата развода">{date('divorce')}</Row><Row label="Место развода">{place('Место развода', 'divorce')}</Row></>}
+      </div>;
+    })}
+    <Btn icon="plus" kind="ghost" onClick={() => onChange([...rows, newMarriage()])}>Добавить брак</Btn></>;
+}
+
 const LEVELS = Array.from({ length: 11 }, (_, i) => [i, String(i)] as const);
 interface Part { key: number; role: number; person: Pick; guid: string | null; text: string; was?: { role: number; person: number; text: string } }
 
@@ -115,8 +150,9 @@ export function CardDialog({ table, guid, prefill = {}, onClose }: { table: numb
   };
   const [father, setFather] = useState<Pick>(() => parent0('father'));
   const [mother, setMother] = useState<Pick>(() => parent0('mother'));
-  const [union, setUnion] = useState<3 | 31>(3);
-  const [wedding, setWedding] = useState<{ date: DateDraft; place: Pick }>({ date: { date: null, bad: false }, place: null });
+  const married = useMemo(() => (table === T.Person && id !== null ? marriagesOf(m, id) : []), []); // eslint-disable-line
+  const [marriages, setMarriages] = useState<Marriage[]>(() => (prefill.spouseOf ? [{ ...newMarriage(), spouse: { id: m.meta(prefill.spouseOf)!.recId } }] : married));
+  const [badDates, setBadDates] = useState<ReadonlySet<string>>(new Set());
 
   // event: participants
   const [parts, setParts] = useState<Part[]>(() => {
@@ -148,13 +184,15 @@ export function CardDialog({ table, guid, prefill = {}, onClose }: { table: numb
     return undefined;
   };
   const errors = fields.map((f) => problem(f, val(f))).filter(Boolean);
-  if (birth.date.bad || (death.on && death.date.bad) || wedding.date.bad) errors.push('Не понял дату');
+  if (birth.date.bad || (death.on && death.date.bad) || badDates.size > 0) errors.push('Не понял дату');
   if (table === T.Place && text(F.PlaceName).trim() === '') errors.push('Впишите название места');
   if (table === T.Event && !parts.some((p) => p.person)) errors.push('Добавьте хотя бы одного участника');
   if (table === T.Person && id === null && !text(F.Name).trim() && !text(F.Surname).trim()) errors.push('Впишите имя или фамилию');
 
+  if (marriages.some((r) => isBlank(r) && !married.some((x) => x.key === r.key))) errors.push('Впишите супруга, дату или место брака либо уберите этот брак');
+
   // closing a card with something typed into it asks first; main asks the same when the file is closed (see Dialog)
-  const typed = JSON.stringify([[...drafts], sex, etype, conf, trust, birth, death, father, mother, union, wedding, parts, parentPlace, mask, sameAs, stype, color]);
+  const typed = JSON.stringify([[...drafts], sex, etype, conf, trust, birth, death, father, mother, marriages, badDates.size, parts, parentPlace, mask, sameAs, stype, color]);
   const untouched = useRef(typed);
   const dirty = typed !== untouched.current;
   const leave = () => { if (dirty && !busy) ask({ kind: 'confirm', title: 'Закрыть карточку?', text: 'То, что вы в неё вписали, не сохранится.', ok: 'Закрыть', danger: true, run: onClose }); else onClose(); };
@@ -207,14 +245,7 @@ export function CardDialog({ table, guid, prefill = {}, onClose }: { table: numb
       if (prefill.parentOf) {
         d.edits.push({ op: 'setParent', child: prefill.parentOf.child, which: prefill.parentOf.which, parent: target });
       }
-      if (prefill.spouseOf) {
-        const w = d.create('event', { eventType: union });
-        const [hr, wr] = union === 3 ? [5, 6] : [28, 29];
-        d.edits.push({ op: 'join', event: w, person: target, role: sex === 2 ? wr : hr }, { op: 'join', event: w, person: prefill.spouseOf, role: sex === 2 ? hr : wr });
-        if (wedding.date.date) d.value(w, F.EventDate, { kind: 'date', date: wedding.date.date });
-        const at = d.target(T.Place, wedding.place);
-        if (at) d.value(w, F.EventPlace, { kind: 'link', to: at });
-      }
+      marriageEdits(m, d, target, sex, married, marriages);
     }
     if (table === T.Event) {
       const kept = new Set(parts.filter((p) => p.person).map((p) => p.key));
@@ -255,19 +286,18 @@ export function CardDialog({ table, guid, prefill = {}, onClose }: { table: numb
   const rest = fields.filter((f) => ![...PERSON_TOP, ...PERSON_MAIN].includes(f.id));
   const filledRest = rest.some((f) => { const v = val(f); return 'text' in v ? v.text !== '' : 'flag' in v ? v.flag : 'pick' in v ? v.pick !== null : v.date !== null; });
 
+  const couples = <Marriages m={m} rows={marriages} sex={sex} self={id} fixed={prefill.spouseOf !== undefined} options={options} onChange={setMarriages} onBad={(k, bad) => { const next = new Set(badDates); if (bad) next.add(k); else next.delete(k); if (next.size !== badDates.size) setBadDates(next); }} />;
   let body: ReactNode;
   if (table === T.Person) body = <>
     <Row label="Пол"><Segmented label="Пол" value={sex} options={[[1, 'Мужской'], [2, 'Женский'], [0, 'Не указан']]} onChange={setSex} /></Row>
     {PERSON_TOP.map(byId)}
-    {prefill.spouseOf && <><h4>Брак</h4>
-      <Row label="Связь"><Segmented label="Связь" value={union} options={[[3, 'Свадьба'], [31, 'Неофициальный брак']]} onChange={setUnion} /></Row>
-      <Row label="Дата"><DateInput value={wedding.date.date} onChange={(date) => setWedding({ ...wedding, date })} /></Row>
-      <Row label="Место"><Picker label="Место брака" value={wedding.place} options={options(T.Place)} canCreate placeholder="Губерния, уезд, село" onChange={(p) => setWedding({ ...wedding, place: p })} /></Row></>}
+    {prefill.spouseOf && couples}
     <h4>Рождение</h4>
     <Row label="Дата"><DateInput value={birth.date.date} onChange={(date) => setBirth({ ...birth, date })} /></Row>
     <Row label="Место"><Picker label="Место рождения" value={birth.place} options={options(T.Place)} canCreate placeholder="Губерния, уезд, село" onChange={(p) => setBirth({ ...birth, place: p })} /></Row>
     <Row label="Отец"><Picker label="Отец" value={father} options={options(T.Person, 1).filter((o) => o.id !== id)} canCreate placeholder="Фамилия Имя Отчество" onChange={setFather} /></Row>
     <Row label="Мать"><Picker label="Мать" value={mother} options={options(T.Person, 2).filter((o) => o.id !== id)} canCreate placeholder="Фамилия Имя Отчество" onChange={setMother} /></Row>
+    {!prefill.spouseOf && couples}
     <h4>Смерть</h4>
     <Row label=""><Check value={death.on} onChange={(on) => setDeath({ ...death, on })}>{sex === 2 ? 'Умерла' : 'Умер'}</Check></Row>
     {death.on && <>
@@ -360,7 +390,7 @@ function MaskRow({ m, id, mask, onChange }: { m: Model; id: number; mask: number
 
 /** Adds files to the files folder and makes documents of them, linked to an object if asked. */
 export function DocumentAddDialog({ linkTo, onClose }: { linkTo?: Sel | undefined; onClose: () => void }) {
-  const { m, run, attempt, select, toast, setting, setSetting } = useDoc();
+  const { doc, m, run, attempt, select, toast, setting, setSetting } = useDoc();
   const [folder, setFolder] = useState(setting('docFolder', ''));
   const [folders, setFolders] = useState<string[]>([]);
   const [over, setOver] = useState(false);
@@ -390,7 +420,7 @@ export function DocumentAddDialog({ linkTo, onClose }: { linkTo?: Sel | undefine
     if (refs.d0) setSetting('lastNew', { table: T.Document, guid: refs.d0 }); else if (old[0]) select(T.Document, old[0].recId);
   };
   return <Dialog title="Добавить документы" onClose={onClose}>
-    <p className="muted">Файлы копируются в папку документов рядом с файлом древа. Исходные файлы не меняются.</p>
+    <p className="muted">{doc.rich ? 'Файлы копируются внутрь файла древа при сохранении.' : 'Файлы копируются в папку документов рядом с файлом древа.'} Исходные файлы не меняются.</p>
     <Row label="Подпапка" hint="Можно оставить пустой"><Text value={folder} onChange={setFolder} list="folders" placeholder="например, ГАВО/метрики" /><datalist id="folders">{folders.map((f) => <option key={f} value={f} />)}</datalist></Row>
     <div className={`drop ${over ? 'over' : ''}`} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); const files = [...e.dataTransfer.files]; void add(() => bridge.importDropped(files, folder)); }}>
       <Icon name="documents" size={30} /><span>Перетащите файлы сюда</span><Btn kind="primary" onClick={() => void add(() => bridge.pickDocuments(folder))}>Выбрать файлы…</Btn></div>

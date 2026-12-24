@@ -1,6 +1,6 @@
 {
   "name": "rodoslov",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "license": "MIT",
   "homepage": "https://github.com/ShiawasenaHoshi/rodoslov-app",
   "private": true,
@@ -44,5 +44,5 @@
   },
   "main": "dist-app/main/main.mjs",
   "productName": "Родослов",
-  "description": "Редактор родословной, работает с файлами .atdb"
+  "description": "Редактор родословной, работает с файлами .atdb и .rodo"
 }

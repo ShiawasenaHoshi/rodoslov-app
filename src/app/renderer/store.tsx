@@ -1,3 +1,4 @@
+import { toConfirm } from '../../model/fact-text.ts';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Bridge, DocState } from '../bridge.ts';
@@ -21,7 +22,7 @@ export type Dlg =
   | { kind: 'viewer'; doc: number; link?: string }
   | { kind: 'link'; link: 'source' | 'document' | 'task'; to: Sel }
   | { kind: 'palette' } | { kind: 'history' } | { kind: 'schema' } | { kind: 'settings' } | { kind: 'kinship'; a?: string }
-  | { kind: 'merge'; a: string; b: string } | { kind: 'gedcomExport' } | { kind: 'gedcomImport'; name: string; bytes: Uint8Array } | { kind: 'print' } | { kind: 'saveFiltered' }
+  | { kind: 'merge'; a: string; b: string } | { kind: 'mergeFiles' } | { kind: 'changes'; guid: string } | { kind: 'outside' } | { kind: 'gedcomExport' } | { kind: 'gedcomImport'; name: string; bytes: Uint8Array } | { kind: 'print' } | { kind: 'saveFiltered' }
   | { kind: 'confirm'; title: string; text: string; ok: string; danger?: boolean; run: () => void };
 /** Relations the new object gets at once: «+» on the tree, «Добавить событие» on a person. */
 export interface CardPrefill {
@@ -41,7 +42,7 @@ export interface App {
   dialogs: readonly Dlg[]; show(d: Dlg): void; hide(): void;
   setDoc(d: DocState | null): void;
   /** Runs edits as one undoable step; null when it failed (a toast has told why). */
-  run(summary: string, edits: Edit[]): Promise<Record<string, string> | null>;
+  run(summary: string, edits: Edit[], imported?: boolean): Promise<Record<string, string> | null>;
   attempt<X>(fn: () => Promise<X>): Promise<X | null>;
   toast(text: string, error?: boolean): void; toasts: readonly { id: number; text: string; error: boolean }[];
   setting<X>(key: string, dflt: X): X; setSetting(key: string, value: unknown): void;
@@ -76,7 +77,7 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
   const [filter, setFilter] = useState<PersonFilter | null>(null);
   const [pending, setPending] = useState(0);
   const [picks, setPicks] = useState(0);
-  const m = useMemo(() => (doc ? new Model(doc.layer) : null), [doc]);
+  const m = useMemo(() => { if (!doc) return null; const x = new Model(doc.layer); x.unconfirmed = new Set(Object.entries(doc.authors).flatMap(([g, slots]) => (toConfirm(slots).length > 0 ? [g] : []))); return x; }, [doc]);
   const filtered = useMemo(() => (m && filter ? applyFilter(m, filter) : null), [m, filter]);
   const nav = hist.list[hist.at]!;
   const n = useRef(0);
@@ -151,8 +152,8 @@ export function AppProvider({ children, settings, initial }: { children: ReactNo
     forward: () => setHist((h) => ({ ...h, at: Math.min(h.list.length - 1, h.at + 1) })),
     show: (d) => setDialogs((l) => [...l, d]),
     hide: () => setDialogs((l) => l.slice(0, -1)),
-    run: async (summary, edits) => {
-      const r = await attempt(() => bridge.apply({ summary, edits }));
+    run: async (summary, edits, imported) => {
+      const r = await attempt(() => bridge.apply({ summary, edits }, imported));
       if (!r) return null;
       setDoc(r.state);
       return r.refs;

@@ -5,6 +5,10 @@ same file, so another program for this format can work on the same tree (not at 
 `.~lock`).
 No network, no accounts.
 
+Its own format, `.rodo`, keeps the tree and all scans in one file, with scans packed without loss, and remembers who set each
+value, a human or an AI, and when: [docs/design/format.md](docs/design/format.md). It exports back to `.atdb` at any time. Two
+versions of a tree, in either format, can be merged into a third file.
+
 What is inside: people, events, places, documents with frames on scans, sources, clans, tasks; tree and fan charts with
 printing on several sheets; narrative reports (PDF, HTML, CSV); filters, statistics, calendar, checks, duplicates and
 merging; GEDCOM import and export; archives; undo that survives a restart. How it is built: [docs/design/app.md](docs/design/app.md).

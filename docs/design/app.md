@@ -14,6 +14,8 @@ always-on checks, duplicate merging.
 - `src/app/main` (Electron main), `src/app/preload`, `src/app/renderer` (React). After each
   operation the renderer gets a fresh layer snapshot (hundreds to a few thousand people: fine).
 
+`.rodo` files, authorship and merging live in `src/core/rodo/`, see [format.md](format.md).
+
 ## Rules
 - UI text is Russian; code and comments are English.
 - Object identity in the UI and in edits is `Recs.guid` (hex) — ids can be reused by Genery.

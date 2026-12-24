@@ -1,4 +1,6 @@
 import type { GeneryLayer } from '../core/atdb/genery-layer.ts';
+import type { Outside } from '../core/rodo/seal.ts';
+import type { Author, ChangeRow } from '../core/rodo/sign.ts';
 import type { EditBatch } from '../model/edits.ts';
 
 /** What the renderer knows about the open file. Sent again after every change. */
@@ -15,11 +17,29 @@ export interface DocState {
   /** Missing pictures that still can be shown from the small copy inside the database. */
   previews: string[];
   layer: GeneryLayer;
+  /** A `.rodo` file: it keeps who set each value and the scans inside. */
+  rich: boolean;
+  /** Object guid → slot → who set it last; see src/core/rodo/facts.ts for slots. */
+  authors: Record<string, Record<string, Author>>;
+  /** What another program or an AI had changed in the file before it was opened. */
+  outside: Outside | null;
 }
 /** Sent when an assistant has changed the tree or wants a record shown. */
 export interface AssistantNews { state?: DocState; text?: string; show?: { table: number; guid: string } }
 export interface HistoryItem { id: number; at: string; kind: string; summary: string }
-export interface AppInfo { version: string; recent: string[]; settings: Record<string, unknown> }
+export interface AppInfo { version: string; recent: string[]; settings: Record<string, unknown>; /** Name of the computer account, offered as a signature. */ account: string }
+/** One difference between two files, in words. */
+export interface MergeSideInfo { text: string; /** Who set it and when; empty when the file does not say. */ by: string; human: boolean; at: string | null; /** The change is dated in the future or before the one it continues. */ odd: boolean }
+export interface MergeRow {
+  id: string; group: string; label: string; kind: 'value' | 'add' | 'delete' | 'role'; conflict: string | null; side: 'left' | 'right' | null; base: string | null;
+  left: MergeSideInfo; right: MergeSideInfo; both: boolean; /** Records that go together with this one. */ more: number;
+}
+export interface MergeGroup { guid: string; title: string; /** Dates of the whole record's last edit, a hint for files that do not sign values. */ edited: { left: string; right: string } }
+export interface MergeGuess { left: string; right: string; leftText: string; rightText: string; why: string }
+export interface MergeView { left: string; right: string; base: string | null; paired: number; /** Changes only the left file has; they stay without a question. */ leftOnly: number; rows: MergeRow[]; groups: MergeGroup[]; guesses: MergeGuess[] }
+export type MergeChoices = Record<string, 'left' | 'right' | 'both'>;
+/** Guid on the right → its pair on the left, or null for «two different people». */
+export type MergeAnswers = Record<string, string | null>;
 export interface PageSize { width: number; height: number; landscape?: boolean }
 
 /** Every call main answers. The preload passes them through one channel. */
@@ -38,13 +58,29 @@ export interface Api {
   create(): Promise<DocState | null>;
   save(): Promise<DocState>;
   saveAs(): Promise<DocState | null>;
-  saveFiltered(persons: string[]): Promise<{ file: string; persons: number; events: number } | null>;
+  /** Saves as one file with the scans inside and goes on with it. */
+  toRodo(): Promise<DocState | null>;
+  /** Writes an `.atdb` copy and stays with this file. */
+  exportAtdb(): Promise<{ file: string; missing: string[] } | null>;
+  /** Asks for a tree to merge; only paths given here may be merged. */
+  mergePick(): Promise<string | null>;
+  /** Compares two files; `base` is an earlier version of both, when the user has one. */
+  mergeStart(left: string, right: string, base: string | null, answers: MergeAnswers): Promise<MergeView>;
+  /** Asks for a name and writes the result; null when the user cancels. */
+  mergeCreate(choices: MergeChoices): Promise<{ file: string; missing: string[]; renamed: { from: string; to: string }[] } | null>;
+  mergeClose(): Promise<void>;
+  saveFiltered(persons: string[]): Promise<{ file: string; persons: number; events: number; missing: string[] } | null>;
   addFrom(): Promise<{ state: DocState; added: Record<string, number>; skipped: number; conflicts: number; missingFiles: string[] } | null>;
   close(): Promise<boolean>;
-  apply(batch: EditBatch): Promise<{ state: DocState; refs: Record<string, string> }>;
+  /** `imported`: the values come from a foreign file, not from the person at the window. */
+  apply(batch: EditBatch, imported?: boolean): Promise<{ state: DocState; refs: Record<string, string> }>;
   undo(): Promise<DocState>;
   redo(): Promise<DocState>;
   history(): Promise<HistoryItem[]>;
+  /** Every change of one record, newest first. */
+  changesOf(guid: string): Promise<ChangeRow[]>;
+  /** The user vouches for values; null means all of the record. */
+  confirm(guid: string, slots: string[] | null): Promise<DocState>;
   /** Picks files and copies them into the files folder; returns stored paths. */
   pickDocuments(subfolder: string): Promise<string[]>;
   importDropped(files: File[], subfolder: string): Promise<string[]>;
@@ -74,6 +110,8 @@ export type Reply = { ok: true; value: unknown } | { ok: false; error: string };
 export interface Bridge extends Api {
   onMenu(fn: (command: string) => void): () => void;
   onState(fn: (state: DocState | null) => void): () => void;
+  /** Scans being packed; done equals all at the end. */
+  onProgress(fn: (p: { done: number; all: number }) => void): () => void;
   onAssistant(fn: (news: AssistantNews) => void): () => void;
 }
 

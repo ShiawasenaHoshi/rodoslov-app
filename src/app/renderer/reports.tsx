@@ -101,7 +101,7 @@ export function GedcomImportDialog({ name, bytes, onClose }: { name: string; byt
   const s = parsed.r?.stats;
   const go = async () => {
     setBusy(true);
-    const ok = await run(`Импорт GEDCOM: ${name}`, parsed.r!.edits);
+    const ok = await run(`Импорт GEDCOM: ${name}`, parsed.r!.edits, true);
     if (ok) {
       const missing = parsed.r!.files.length ? ((await attempt(() => bridge.copyGedcomFiles(parsed.r!.files))) ?? []) : [];
       // the list of missing files is part of the snapshot
@@ -118,7 +118,7 @@ export function GedcomImportDialog({ name, bytes, onClose }: { name: string; byt
 
 export function SaveFilteredDialog({ onClose }: { onClose: () => void }) {
   const { m, filtered, filter, attempt, toast } = useDoc();
-  const save = async () => { const r = await attempt(() => bridge.saveFiltered([...filtered!].map((p) => m.guidOf(T.Person, p)!))); if (r) { toast(`Сохранено людей: ${r.persons}, событий: ${r.events}`); onClose(); } };
+  const save = async () => { const r = await attempt(() => bridge.saveFiltered([...filtered!].map((p) => m.guidOf(T.Person, p)!))); if (r) { toast(`Сохранено людей: ${r.persons}, событий: ${r.events}.${r.missing.length ? ` Не удалось взять документы: ${r.missing.length} (${r.missing.slice(0, 3).join(', ')}${r.missing.length > 3 ? '…' : ''}).` : ''}`); onClose(); } };
   return <Dialog title="Сохранить отфильтрованных" onClose={onClose} onSubmit={() => { if (filtered) void save(); }} footer={<><span className="grow" /><Btn onClick={onClose}>Отмена</Btn><Btn kind="primary" type="submit" disabled={!filtered?.size}>Сохранить как…</Btn></>}>
     {filter && filtered ? <p>В новый файл попадут {filtered.size} из {m.persons.size} людей (фильтр «{filter.name}») и их события, документы, источники и места. Открытый файл не изменится.</p> : <p>Сначала включите фильтр в разделе «Люди»: он решает, кто попадёт в новый файл.</p>}<p className="muted small">Из папки документов скопируются только их файлы.</p></Dialog>;
 }

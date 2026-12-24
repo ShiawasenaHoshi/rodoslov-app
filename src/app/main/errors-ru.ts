@@ -4,6 +4,11 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/is being edited by "(.+?)"/, (m) => `Этот файл сейчас редактирует пользователь «${m[1]}».`],
   [/changed on disk since it was opened|changed on disk during save/, 'Файл изменился на диске, пока был открыт здесь. Чтобы не затереть чужие изменения, ничего не записано. Сохраните свою версию через «Сохранить как…».'],
   [/disappeared since it was opened/, 'Файл исчез с диска (переименован или удалён). Сохраните свою версию через «Сохранить как…».'],
+  [/the choices contradict each other: (.+)/, (m) => `Выбранное не сходится. ${m[1]}. Поправьте выбор у этой записи.`],
+  [/the target is one of the merged files/, 'Результат нельзя записать поверх одного из объединяемых файлов. Выберите другое имя.'],
+  [/both sides are the same file/, 'Это один и тот же файл. Выберите два разных.'],
+  [/is read-only/, 'Файл защищён от записи, поэтому ничего не записано. Снимите защиту или сохраните древо под другим именем.'],
+  [/two records share one guid/, 'В одном из файлов две записи с одним и тем же внутренним номером. Объединить такой файл без потерь нельзя, поэтому ничего не сделано.'],
   [/does not exist/, 'Файл не найден.'],
   [/document is linked/, 'Этот документ сюда уже привязан.'],
   [/already has a (father|mother)|allows 1/, 'Эта роль в событии уже занята.'],
@@ -19,7 +24,10 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/coordinates out of range|bad number/, 'Неверное число или координаты.'],
   [/bad frame/, 'Рамка слишком мала.'],
   [/built-in types/, 'Встроенные типы, роли и поля удалить нельзя.'],
-  [/no \.atdb file in the archive/, 'В архиве нет файла .atdb.'],
+  [/newer version of Rodoslov/, 'Этот файл сделан в более новой версии Родослова. Обновите программу.'],
+  [/is not a whole \.rodo file|the written file/, 'Файл .rodo повреждён или записан не до конца. Попробуйте копию с расширением .bak рядом с ним.'],
+  [/is damaged inside/, 'Этот документ внутри файла повреждён.'],
+  [/no tree in the archive/, 'В архиве нет файла .atdb или .rodo.'],
   [/not a database|not a Genery|schema/i, 'Это не файл .atdb или его версия не поддерживается.'],
 ];
 export function errorRu(e: unknown): string {

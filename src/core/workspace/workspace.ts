@@ -92,8 +92,8 @@ async function attach(project: Project): Promise<Workspace> {
   return { project, workFile, journalFile, close() {} };
 }
 
-export async function createWorkspace(atdbPath: string, projectDir: string, now?: Date): Promise<Workspace> {
-  return attach(await createProjectFromAtdb(atdbPath, projectDir, now));
+export async function createWorkspace(atdbPath: string, projectDir: string, now?: Date, from?: string): Promise<Workspace> {
+  return attach(await createProjectFromAtdb(atdbPath, projectDir, now, from));
 }
 
 export async function openWorkspace(projectDir: string): Promise<Workspace> {
