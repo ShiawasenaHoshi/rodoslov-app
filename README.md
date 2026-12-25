@@ -3,7 +3,9 @@
 Offline app for family trees, for macOS, Windows and Linux. It opens `.atdb` files, edits them and saves back into the
 same file, so another program for this format can work on the same tree (not at the same time: Rodoslov respects its
 `.~lock`).
-No network, no accounts.
+No accounts, and no network unless you allow one thing: once a day the app may ask GitHub whether a new version is out. It asks you first and
+sends nothing about you, your trees or files; GitHub sees your IP address, as any site does. On a Mac the app then installs the new version
+when you say so; on Windows and Linux your browser downloads it. Settings → Новые версии, see [docs/design/updates.md](docs/design/updates.md).
 
 Its own format, `.rodo`, keeps the tree and all scans in one file, with scans packed without loss, and remembers who set each
 value, a human or an AI, and when: [docs/design/format.md](docs/design/format.md). It exports back to `.atdb` at any time. Two
@@ -21,7 +23,7 @@ Settings → Помощник, see [docs/design/assistant.md](docs/design/assist
 
     npm install
     npm run app          # build and start; a file path may follow: npm run app -- tree.atdb
-    npm run dist         # release/mac-arm64/Родослов.app and a .dmg, not notarized
+    npm run dist         # release/mac-arm64/Родослов.app, a .dmg and a .zip, not notarized
     npm run dist:release # the same, signed with a Developer ID and notarized (needs the notarytool profile `rodoslov`)
     npm run dist:win     # on Windows: release/Rodoslov-Setup-<version>-x64.exe, installs for the current user
     npm run dist:linux   # on Linux: release/Rodoslov-<version>-amd64.deb and -x86_64.AppImage
@@ -36,8 +38,17 @@ their relatives; the `.AppImage` runs elsewhere without installing (the assistan
 `.github/workflows/windows.yml` and `linux.yml` run the tests on those systems, build the packages, install them and try
 the installed app.
 
-A release carries the files of all three systems. Make a draft release with the Mac image from `dist:release`, then push
-its tag: the two workflows add the Windows and Linux packages once their tests pass. Publish the draft after that.
+A release `vX.Y.Z` carries five files, and installed apps look for exactly these names:
+
+1. `npm run dist:release`, then make a **draft** release with `Rodoslov-<version>-arm64.dmg` (for people) and `Rodoslov-<version>-arm64-mac.zip`
+   (installed Macs replace themselves with it). The names are right as built; the `.blockmap` files are not needed.
+2. Push the tag: the two workflows add `Rodoslov-Setup-<version>-x64.exe`, `Rodoslov-<version>-amd64.deb` and `Rodoslov-<version>-x86_64.AppImage`
+   once their tests pass.
+3. Publish the draft when all five are there: from that moment the app offers it. A system whose file is missing is told nothing.
+
+The app shows the release text in its «Что нового», so write it in plain Russian: a first line that says it all, headings in `**bold**`, lists with `-`.
+Everything from the first line that starts with `**Mac**`, `**Windows**`, `**Linux**` or `**Как поставить` is left out there. Versions 0.2.0 and older do not know about
+updates and have to be replaced by hand once.
 
 ## Tests
 

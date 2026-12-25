@@ -1,7 +1,7 @@
 # Rodoslov desktop app: design
 
 Goal: a standalone macOS app that opens a Genery `.atdb`, edits it and saves it to the same file.
-Offline, no LLM. Behaviour follows Genery; additions on top: undo, Cmd+K, "+" on the tree,
+Works offline, no LLM; the one optional request is in [updates.md](updates.md). Behaviour follows Genery; additions on top: undo, Cmd+K, "+" on the tree,
 always-on checks, duplicate merging.
 
 ## Layers

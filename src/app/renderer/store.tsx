@@ -21,7 +21,7 @@ export type Dlg =
   | { kind: 'card'; table: number; guid: string | null; prefill?: CardPrefill }
   | { kind: 'viewer'; doc: number; link?: string }
   | { kind: 'link'; link: 'source' | 'document' | 'task'; to: Sel }
-  | { kind: 'palette' } | { kind: 'history' } | { kind: 'schema' } | { kind: 'settings' } | { kind: 'kinship'; a?: string }
+  | { kind: 'palette' } | { kind: 'history' } | { kind: 'schema' } | { kind: 'settings' } | { kind: 'news' } | { kind: 'kinship'; a?: string }
   | { kind: 'merge'; a: string; b: string } | { kind: 'mergeFiles' } | { kind: 'changes'; guid: string } | { kind: 'outside' } | { kind: 'gedcomExport' } | { kind: 'gedcomImport'; name: string; bytes: Uint8Array } | { kind: 'print' } | { kind: 'saveFiltered' }
   | { kind: 'confirm'; title: string; text: string; ok: string; danger?: boolean; run: () => void };
 /** Relations the new object gets at once: «+» on the tree, «Добавить событие» on a person. */

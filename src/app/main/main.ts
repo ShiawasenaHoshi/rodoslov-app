@@ -1,10 +1,10 @@
 import { MergeSession } from '../../core/rodo/merge-files.ts';
 import { mergeView } from '../../core/rodo/merge-view.ts';
 import type { Plan } from '../../core/rodo/merge.ts';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { homedir, tmpdir, userInfo } from 'node:os';
@@ -14,19 +14,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { callTool, Refusal } from '../../assistant/assistant.ts';
 import type { AssistantHost } from '../../assistant/assistant.ts';
-import { socketFor } from '../../assistant/socket-path.ts';
+import { leaveMark, socketFor, updatingMark } from '../../assistant/socket-path.ts';
 import { createArchive, makeRoomFor, restoreArchive } from '../../core/edit/files.ts';
 import { diskName, isRodo, moveSync } from '../../core/platform.ts';
 import { sha256File } from '../../core/hash.ts';
 import type { Signature } from '../../core/rodo/sign.ts';
 import { sameFile } from '../../core/workspace/export.ts';
-import type { Api, ApiName, AssistantNews, DocState, PageSize, Reply } from '../bridge.ts';
+import type { Api, ApiName, AssistantNews, DocState, PageSize, Reply, UpdateAction } from '../bridge.ts';
 import { listenForAssistant } from './assistant-socket.ts';
 import type { Answer } from './assistant-socket.ts';
 import { addServer, claudeConfigs, GEMINI_CONNECTORS, geminiLauncher, geminiPrepared, hasGemini, prepareGemini } from './assistant-clients.ts';
 import { OpenDocument } from './document.ts';
 import { errorRu } from './errors-ru.ts';
+import { targetFor } from './release.ts';
+import { Updates } from './updates.ts';
+import type { Memo } from './updates.ts';
 
+/** A fake server for tests, built in by scripts/build-app.mjs for a packaged test build; empty in every other. */
+declare const BUILT_IN_UPDATE_SERVER: string;
+// the installer restarts the app without our environment, and a test build must never touch real settings
+if (BUILT_IN_UPDATE_SERVER) process.env.RODOSLOV_USER_DATA ??= join(tmpdir(), 'rodoslov-update-test');
 if (process.env.RODOSLOV_USER_DATA) app.setPath('userData', process.env.RODOSLOV_USER_DATA);
 app.setName('Родослов');
 const isMac = process.platform === 'darwin';
@@ -239,8 +246,8 @@ const readyGemini = (): Promise<void> => prepareGemini(homedir(), { bundle: reso
 const near = (name: string): string => join(doc ? dirname(doc.file) : app.getPath('documents'), name);
 
 const api: Omit<Api, 'importDropped'> & { importDropped(paths: string[], sub: string): Promise<string[]> } = {
-  async info() { me(); await named; return { version: app.getVersion(), recent: settings.recent.filter((f) => existsSync(f)), settings: settings.values, account: account() }; },
-  async setSetting(key, value) { settings.values[key] = value; storeSettings(); if (key === 'assistant') switchAssistant(); },
+  async info() { me(); await named; return { version: app.getVersion(), recent: settings.recent.filter((f) => existsSync(f)), settings: settings.values, account: account(), updates: updates && { ask: askUpdates } }; },
+  async setSetting(key, value) { settings.values[key] = value; storeSettings(); if (key === 'assistant') switchAssistant(); if (key === 'updates') { askUpdates = false; void updates?.tick(); } },
   async connectAssistant(client) {
     if (!app.isPackaged) throw new Error('Подключить можно только собранное приложение.');
     if (/^\/Volumes\/|\/AppTranslocation\//.test(process.execPath)) throw new Error('Сначала перенесите «Родослов» в папку «Программы» и откройте его оттуда.');
@@ -525,14 +532,110 @@ async function answerAssistant(tool: string, args: unknown, gone: AbortSignal, c
   return Promise.race([run, late]);
 }
 
+// ── new versions: nothing is asked of the network before the user agrees; see docs/design/updates.md ──
+/** Run from sources, the app takes a fake server from the environment; an installed one never does. */
+const updateServer = (): string | null => BUILT_IN_UPDATE_SERVER || (app.isPackaged ? null : (process.env.RODOSLOV_UPDATE_SERVER ?? null));
+let updates: Updates | null = null;
+/** From the second start on, until answered. */
+let askUpdates = false;
+/** Squirrel may have a new version and installs it as soon as the app quits. */
+let handed = false;
+function canReplaceItself(): boolean {
+  if (/^\/Volumes\/|\/AppTranslocation\//.test(process.execPath)) return false;
+  const bundle = resolve(process.execPath, '../../..');
+  try { for (const p of [bundle, dirname(bundle)]) accessSync(p, constants.W_OK); return true; } catch { return false; }
+}
+/** Squirrel.Mac unpacks the file and compares its signature with ours. What it has accepted is installed at the next quit. */
+function giveToSquirrel(file: string, version: string): Promise<void> {
+  const feed = `${file}.json`;
+  writeFileSync(feed, JSON.stringify({ url: pathToFileURL(file).href, name: version }));
+  return new Promise((ok, fail) => {
+    const end = (e?: Error): void => {
+      clearTimeout(timer);
+      autoUpdater.off('update-downloaded', good);
+      autoUpdater.off('update-not-available', none);
+      autoUpdater.off('error', bad);
+      if (e) fail(e); else ok();
+    };
+    const good = (): void => end();
+    const bad = (e: Error): void => { handed = false; end(e); };
+    const none = (): void => bad(new Error('Squirrel sees no update'));
+    // silent for so long, it may still finish and install at the quit, so `handed` stays
+    const timer = setTimeout(() => end(new Error('Squirrel does not answer')), 300_000);
+    autoUpdater.on('update-downloaded', good);
+    autoUpdater.on('update-not-available', none);
+    autoUpdater.on('error', bad);
+    autoUpdater.setFeedURL({ url: pathToFileURL(feed).href });
+    handed = true;
+    autoUpdater.checkForUpdates();
+  });
+}
+/** An assistant that asks something during the replacement must wait and not start the old version again. */
+function markUpdating(startsItself: boolean): void { try { leaveMark(socketPath(), startsItself); } catch (e) { console.error('updates:', (e as Error).message); } }
+app.on('will-quit', () => { if (handed) markUpdating(false); });
+function restartForUpdate(): Promise<boolean> {
+  const job = queue.then(async () => {
+    try {
+      if (!(await closeCurrent())) return false;
+    } catch (e) {
+      if (win) await dialog.showMessageBox(win, { type: 'error', message: errorRu(e) });
+      return false;
+    }
+    win?.webContents.send('state', null);
+    markUpdating(true);
+    handed = false;
+    autoUpdater.quitAndInstall();
+    return true;
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+function startUpdates(startedBefore: boolean): void {
+  // the store brings new versions itself and forbids any other way
+  if (process.mas) return;
+  const server = updateServer();
+  // its own session, kept in memory: the window's one stays cut off from the network
+  const web = session.fromPartition('updates');
+  web.setUserAgent('Rodoslov', 'ru');
+  // every hop of a redirect passes here; the address of a Response is empty in Electron
+  if (!server) web.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !d.url.startsWith('https://') }));
+  // an error that comes when nobody waits for it any more would otherwise stop the app
+  if (isMac) autoUpdater.on('error', (e) => console.error('updates:', e.message));
+  updates = new Updates({
+    version: app.getVersion(), target: targetFor(process.platform, { writable: !isMac || canReplaceItself(), appImage: !!process.env.APPIMAGE }), dir: join(app.getPath('userData'), 'update'), server,
+    fetch: (url, init) => web.fetch(url, init),
+    consent: () => settings.values.updates === true,
+    memo: () => (typeof settings.values.updateMemo === 'object' && settings.values.updateMemo !== null ? (settings.values.updateMemo as Memo) : {}),
+    remember: (memo) => { settings.values.updateMemo = memo; noteSettings(); },
+    tell: (state) => { win?.webContents.send('update', state); },
+    openExternal: (url) => shell.openExternal(url),
+    prepare: (file, release) => giveToSquirrel(file, release.version),
+    restart: restartForUpdate,
+  });
+  try {
+    updates.tidy();
+    const mark = updatingMark(socketPath());
+    // when the replacement did not come off, the user need not wait a day to try again
+    if (isMac && existsSync(mark)) { rmSync(mark, { force: true }); delete (settings.values.updateMemo as Memo | undefined)?.next; }
+  } catch (e) { console.error('updates:', (e as Error).message); }
+  askUpdates = startedBefore && typeof settings.values.updates !== 'boolean';
+  setTimeout(() => void updates?.tick(), server ? 500 : 30_000);
+  setInterval(() => void updates?.tick(), 3_600_000);
+}
+ipcMain.handle('update', async (e, action: UpdateAction): Promise<Reply> => {
+  if (e.sender !== win?.webContents || !updates) return { ok: false, error: 'Недопустимый вызов' };
+  try { return { ok: true, value: await updates.act(action) }; } catch (err) { return { ok: false, error: errorRu(err) }; }
+});
+
 // ── menu ──
 const cmd = (label: string, id: string, accelerator?: string): MenuItemConstructorOptions => ({ label, ...(accelerator ? { accelerator: accelerator.replace('Cmd', 'CmdOrCtrl') } : {}), click: () => win?.webContents.send('menu', id) });
 const sep: MenuItemConstructorOptions = { type: 'separator' };
 const donate: MenuItemConstructorOptions = { label: 'Поддержать разработчика…', click: () => void shell.openExternal(DONATE) };
+const checkItem = (): MenuItemConstructorOptions[] => (updates ? [cmd('Проверить обновления…', 'checkUpdates')] : []);
 function buildMenu(): void {
   const recent = settings.recent.filter((f) => existsSync(f)).map((f): MenuItemConstructorOptions => ({ label: basename(f), toolTip: f, click: () => void openAndSend(f) }));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, donate, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
+    ...(isMac ? [{ label: 'Родослов', submenu: [{ role: 'about', label: 'О программе «Родослов»' }, ...checkItem(), donate, sep, cmd('Настройки…', 'settings', 'Cmd+,'), sep, { role: 'hide', label: 'Скрыть «Родослов»' }, { role: 'hideOthers', label: 'Скрыть остальные' }, { role: 'unhide', label: 'Показать все' }, sep, { role: 'quit', label: 'Завершить «Родослов»' }] } satisfies MenuItemConstructorOptions] : []),
     { label: 'Файл', submenu: [
       cmd('Новый…', 'new', 'Cmd+Shift+N'), cmd('Открыть…', 'open', 'Cmd+O'), { label: 'Недавние', submenu: recent.length ? recent : [{ label: 'Пусто', enabled: false }] }, sep,
       cmd('Сохранить', 'save', 'Cmd+S'), cmd('Сохранить как…', 'saveAs', 'Cmd+Shift+S'), cmd('Сохранить вместе с документами (.rodo)…', 'toRodo'), cmd('Экспорт в .atdb…', 'exportAtdb'), cmd('Сохранить отфильтрованных как…', 'saveFiltered'), sep,
@@ -544,7 +647,7 @@ function buildMenu(): void {
     { label: 'Добавить', submenu: [cmd('Человека…', 'addPerson', 'Cmd+N'), cmd('Событие…', 'addEvent', 'Cmd+E'), cmd('Документ…', 'addDocument', 'Cmd+D'), cmd('Место…', 'addPlace'), cmd('Источник…', 'addSource'), cmd('Род…', 'addClan'), cmd('Задачу…', 'addTask')] },
     { label: 'Вид', submenu: [cmd('Люди', 'go:people', 'Cmd+1'), cmd('Древо', 'go:tree', 'Cmd+2'), cmd('События', 'go:events', 'Cmd+3'), cmd('Документы', 'go:documents', 'Cmd+4'), cmd('Места', 'go:places', 'Cmd+5'), cmd('Источники', 'go:sources', 'Cmd+6'), cmd('Роды', 'go:clans', 'Cmd+7'), cmd('Задачи', 'go:tasks', 'Cmd+8'), cmd('Отчёты', 'go:reports', 'Cmd+9'), cmd('Замечания', 'go:checks', 'Cmd+0'), sep, cmd('Свернуть всё древо', 'treeFold'), cmd('Развернуть всё древо', 'treeUnfold'), sep, cmd('Назад', 'back', 'Cmd+['), cmd('Вперёд', 'forward', 'Cmd+]'), sep, { role: 'togglefullscreen', label: 'Во весь экран' }, ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' } as MenuItemConstructorOptions])] },
     { label: 'Инструменты', submenu: [cmd('Степень родства…', 'kinship'), cmd('Поиск дублей', 'go:duplicates'), cmd('Типы событий и поля…', 'schema'), cmd('Календарь памятных дат', 'go:calendar')] },
-    isMac ? { role: 'windowMenu', label: 'Окно' } : { label: 'Справка', submenu: [{ label: 'О программе «Родослов»', click: () => void dialog.showMessageBox(win!, { type: 'info', message: 'Родослов', detail: `Версия ${app.getVersion()}` }) }, donate] },
+    isMac ? { role: 'windowMenu', label: 'Окно' } : { label: 'Справка', submenu: [{ label: 'О программе «Родослов»', click: () => void dialog.showMessageBox(win!, { type: 'info', message: 'Родослов', detail: `Версия ${app.getVersion()}` }) }, ...checkItem(), donate] },
   ]));
 }
 async function openAndSend(file: string): Promise<void> {
@@ -613,8 +716,9 @@ app.on('window-all-closed', () => { void api.mergeClose().finally(() => app.quit
 if (!app.requestSingleInstanceLock()) app.quit();
 else void app.whenReady().then(() => {
   settings = loadSettings();
+  const startedBefore = typeof settings.values.signatureId === 'string';
   pendingFile = treeIn(process.argv.slice(1), process.cwd()) ?? pendingFile;
-  // the app never talks to the network
+  // the window never talks to the network; only the check for new versions does, in a session of its own
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: /^(https?|wss?|ftp):/i.test(d.url) }));
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   protocol.handle('rodoslov-doc', async (req) => {
@@ -632,6 +736,7 @@ else void app.whenReady().then(() => {
     headers.set('Access-Control-Allow-Origin', '*');
     return new Response(r.body, { status: r.status, headers });
   });
+  startUpdates(startedBefore);
   buildMenu();
   createWindow();
   switchAssistant();

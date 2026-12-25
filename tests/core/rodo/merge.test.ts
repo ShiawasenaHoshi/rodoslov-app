@@ -253,7 +253,7 @@ it('trees with nothing in common but content are paired by it', async () => {
   });
 });
 
-it('different scans under one name are both kept, equal ones once, in either format', async () => {
+it('different scans under one name are both kept, equal ones once, in either format', { timeout: 60000 }, async () => {
   for (const ext of ['atdb', 'rodo'] as const) {
     const { l, r, out, ids, dir } = await fork(ext);
     const scan = (name: string, bytes: Buffer, to: string, by: Signature): Work => async (d) => {

@@ -4,6 +4,7 @@ import { T } from '../../model/fields.ts';
 import type { DocState } from '../bridge.ts';
 import { bridge } from '../bridge-client.ts';
 import { CardDialog, DocumentAddDialog, LinkDialog } from './cards.tsx';
+import { NewsDialog, UpdateCard, useUpdates } from './updates.tsx';
 import { HistoryDialog, KinshipDialog, Palette, SchemaDialog, SettingsDialog } from './dialogs.tsx';
 import type { Command } from './dialogs.tsx';
 import { Inspector } from './inspector.tsx';
@@ -47,6 +48,7 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
   const zoom = a.setting('zoom', 100);
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.style.fontSize = `${zoom}%`; }, [theme, zoom]);
 
+  const updates = useUpdates();
   const load = (fn: () => Promise<DocState | null>) => void attempt(fn).then((s) => { if (s) setDoc(s); });
   const exec = (id: string) => {
     if (id.startsWith('go:')) { if (doc) go(id.slice(3) as Section); return; }
@@ -54,6 +56,7 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
     if (id === 'new') return load(() => bridge.create());
     if (id === 'restore') return load(() => bridge.restore());
     if (id === 'settings') return show({ kind: 'settings' });
+    if (id === 'checkUpdates') { if (dialogs.length) toast('Сначала закройте открытое окошко.'); else updates.act('check'); return; }
     if (id === 'undo' || id === 'redo') {
       // while typing, Cmd+Z belongs to the text; inside a card it must not undo older edits
       const el = document.activeElement;
@@ -118,7 +121,8 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
       <Guard name={a.sel?.guid ?? ''}><Inspector /></Guard>
     </div>}
     {dialogs.map((d, i) => <Guard key={`${i}-${d.kind}`} name={d.kind} dialog={hide}>{((): ReactNode => { const k = `${i}-${d.kind}`; const close = hide; switch (d.kind) {
-      case 'settings': return <SettingsDialog key={k} onClose={close} />;
+      case 'settings': return <SettingsDialog key={k} onClose={close} check={() => { close(); updates.act('check'); }} />;
+      case 'news': return <NewsDialog key={k} u={updates} onClose={close} />;
       case 'palette': return <Palette key={k} commands={COMMANDS} exec={(c) => setTimeout(() => latest.current(c))} onClose={close} />;
       case 'mergeFiles': return <MergeFilesDialog key={k} onClose={close} />;
       case 'confirm': return <Confirm key={k} {...d} onClose={close} />;
@@ -138,6 +142,7 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
         case 'saveFiltered': return <SaveFilteredDialog key={k} onClose={close} />;
         default: return null;
       } })()}</Guard>)}
+    {dialogs.length === 0 && <UpdateCard u={updates} news={() => show({ kind: 'news' })} />}
     {pack && <div className="packing" role="status">Упаковываю документы: {pack.done} из {pack.all}<progress value={pack.done} max={pack.all} /></div>}
     <div className="toasts" role="status" popover="manual" ref={(el) => { if (!el) return; if (el.matches(':popover-open')) el.hidePopover(); if (a.toasts.length) el.showPopover(); }}>{a.toasts.map((t) => <div key={t.id} className={t.error ? 'bad' : ''}>{t.text}</div>)}</div>
   </>;

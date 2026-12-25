@@ -4,7 +4,7 @@ import { connect } from 'node:net';
 import type { Socket } from 'node:net';
 import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
-import { defaultUserData, socketFor } from '../assistant/socket-path.ts';
+import { defaultUserData, socketFor, updating } from '../assistant/socket-path.ts';
 import { INSTRUCTIONS, jsonSchema, TOOLS } from '../assistant/tools.ts';
 
 const SOCKET = process.env.RODOSLOV_SOCKET ?? socketFor(defaultUserData());
@@ -14,6 +14,8 @@ const dial = (): Promise<Socket | null> => new Promise((ok) => { const s = conne
 
 async function reach(): Promise<Socket> {
   let s = await dial();
+  // starting the app while it is being replaced would stop the replacement
+  while (!s && updating(SOCKET)) { await sleep(300); s = await dial(); }
   if (s) return s;
   // this process runs on the app's own executable; on a Mac the bundle is three levels up
   const bundle = /^(.*\.app)\/Contents\/MacOS\//.exec(process.execPath)?.[1];

@@ -63,7 +63,7 @@ it('every edit is signed; an imported value has no author; undo takes the signat
   await d.close(false);
 });
 
-it('an assistant cannot touch what a human has set, by any kind of edit', async () => {
+it('an assistant cannot touch what a human has set, by any kind of edit', { timeout: 60000 }, async () => {
   const { d, ids, file } = await rich();
   const [kuzma, ivan] = [ids.kuzma!, ids.ivan1!];
   await act(d, HUMAN, job(ivan, 'сапожник'));

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listenForAssistant } from '../../src/app/main/assistant-socket.ts';
 import type { Answer } from '../../src/app/main/assistant-socket.ts';
-import { socketFor } from '../../src/assistant/socket-path.ts';
+import { leaveMark, socketFor, updating, updatingMark } from '../../src/assistant/socket-path.ts';
 import { TOOLS } from '../../src/assistant/tools.ts';
 import { INJECTION, inventedTree } from '../helpers/invented.ts';
 import { makeTempDir } from '../helpers/fixtures.ts';
@@ -13,12 +14,14 @@ const clean: (() => void)[] = [];
 afterEach(() => { for (const f of clean.splice(0)) f(); });
 
 /** The real stdio server talking to `handle` through a real socket. */
-async function wire(handle: (tool: string, args: unknown, gone: AbortSignal) => Promise<Answer>) {
+async function wire(handle: (tool: string, args: unknown, gone: AbortSignal) => Promise<Answer>, late = 0) {
   const path = socketFor(await makeTempDir());
-  const socket = listenForAssistant(path, handle);
-  await new Promise((r) => socket.once('listening', r));
+  if (late) writeFileSync(updatingMark(path), '');
+  let socket: ReturnType<typeof listenForAssistant> | undefined;
+  const listen = () => (socket = listenForAssistant(path, handle));
+  if (late) setTimeout(listen, late); else await new Promise((r) => listen().once('listening', r));
   const p = spawn(process.execPath, ['src/mcp/server.ts'], { env: { ...process.env, RODOSLOV_SOCKET: path }, stdio: ['pipe', 'pipe', 'inherit'] });
-  clean.push(() => { p.kill(); socket.close(); });
+  clean.push(() => { p.kill(); socket?.close(); });
   const got: any[] = [];
   const waiting = new Map<unknown, (m: any) => void>();
   createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l); got.push(m); waiting.get(m.id)?.(m); });
@@ -34,6 +37,22 @@ async function tree() {
 }
 
 describe('protocol', () => {
+  it.skipIf(process.platform === 'win32')('waits for the app while it is being replaced by a new version', async () => {
+    const w = await wire(async () => ({ ok: true, text: 'the new version' }), 1500);
+    expect(await w.tool('tree_info')).toEqual({ text: 'the new version', error: false });
+  });
+  it.skipIf(process.platform === 'win32')('knows when the app nobody restarts has been replaced', async () => {
+    const dir = await makeTempDir();
+    const [socket, exe] = [join(dir, 'a.sock'), join(dir, 'app')];
+    expect(updating(socket)).toBe(false);
+    writeFileSync(exe, 'old');
+    leaveMark(socket, false, exe);
+    expect(updating(socket)).toBe(true);
+    renameSync(exe, `${exe}.old`);
+    expect(updating(socket)).toBe(true);
+    writeFileSync(exe, 'new');
+    expect(updating(socket)).toBe(false);
+  });
   it('greets old, new and unknown versions, lists every tool, survives rubbish', async () => {
     const w = await wire(async () => ({ ok: true, text: 'ok' }));
     for (const [asked, given] of [['2024-11-05', '2024-11-05'], ['2025-11-25', '2025-11-25'], ['1999-01-01', '2025-11-25']]) expect((await w.rpc('initialize', { protocolVersion: asked })).result.protocolVersion).toBe(given);

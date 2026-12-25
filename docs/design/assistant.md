@@ -1,7 +1,7 @@
 # Assistant (MCP)
 
 Lets an MCP client (Claude Desktop, Claude Code) answer questions about the tree open in Rodoslov and edit it when the
-user asks. The app itself still makes no network calls and needs no LLM.
+user asks. The app itself still needs no LLM and makes no network calls for this.
 
     Claude ⇄ stdio ⇄ dist-app/mcp/server.cjs ⇄ assistant.sock (mode 0600, in userData; a named pipe on Windows) ⇄ main process ⇄ OpenDocument
 

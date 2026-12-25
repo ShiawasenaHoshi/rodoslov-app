@@ -56,7 +56,9 @@ export function KinshipDialog({ a, onClose }: { a?: string | undefined; onClose:
   </Dialog>;
 }
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({ onClose, check }: { onClose: () => void; check: () => void }) {
+  const [updates, setUpdates] = useState(false);
+  useEffect(() => { void bridge.info().then((i) => setUpdates(i.updates !== null)); }, []);
   const { setting, setSetting, attempt } = useApp();
   const access = setting<'off' | 'read' | 'edit'>('assistant', 'off');
   const [connected, setConnected] = useState<{ client: 'claude' | 'gemini'; command: string } | null>(null);
@@ -77,6 +79,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     <SignatureRow />
     <Row label="Карточка"><Check value={setting('allFields', false)} onChange={(v) => setSetting('allFields', v)}>Всегда показывать все поля человека</Check></Row>
     <Row label="При запуске"><Check value={setting('reopen', true)} onChange={(v) => setSetting('reopen', v)}>Открывать последний файл</Check></Row>
+    {updates && <Row label="Новые версии"><div className="assistant">
+      <Check value={setting('updates', false)} onChange={(v) => setSetting('updates', v)}>Сообщать, когда выйдет новая версия</Check>
+      <p className="muted small">Раз в день Родослов спрашивает у GitHub, вышла ли новая версия. О вас, ваших древах и файлах он ничего не сообщает. GitHub, как любой сайт, видит адрес вашего подключения к интернету.</p>
+      <div className="buttons"><Btn onClick={check}>Проверить обновления</Btn></div>
+    </div></Row>}
     <Row label="Помощник"><Segmented label="Помощник" value={access} options={[['off', 'Выключен'], ['read', 'Отвечает'], ['edit', 'Отвечает и правит']]} onChange={(v) => setSetting('assistant', v)} /></Row>
     <Row label=""><div className="assistant">
       <p className="muted small">Помощник отвечает на вопросы об открытом древе{access === 'read' ? '' : ' и вносит правки по вашей просьбе. Перед каждой правкой Родослов покажет, что изменится, и спросит вас. Внесённое можно отменить, в файл оно попадает после сохранения'}. Всё, что помощник прочитает, в том числе о живых людях, уходит в интернет на серверы его разработчика.</p>

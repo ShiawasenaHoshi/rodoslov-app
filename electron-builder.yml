@@ -5,7 +5,12 @@ files: [dist-app/**, package.json, THIRD_PARTY_NOTICES.md, '!node_modules/**']
 mac:
   category: public.app-category.reference
   icon: build/icon.icns
-  target: [{ target: dmg, arch: [arm64] }]
+  # the dmg is for people, the zip is what an installed app replaces itself with
+  target: [{ target: dmg, arch: [arm64] }, { target: zip, arch: [arm64] }]
+  # the app looks for these names in a release, see src/app/main/release.ts
+  artifactName: Rodoslov-${version}-${arch}-mac.${ext}
+  # an older version, even one we have signed, is not installed as an update
+  extendInfo: { ElectronSquirrelPreventDowngrades: true }
   # signed with the Developer ID found in the keychain; notarized only by dist:release
   hardenedRuntime: true
   notarize: false
@@ -13,6 +18,8 @@ mac:
     # Genery stays the default program for its files
     - { ext: atdb, name: Файл древа, role: Editor, rank: Alternate }
     - { ext: rodo, name: Файл Родослова, role: Editor, rank: Owner }
+dmg:
+  artifactName: Rodoslov-${version}-${arch}.${ext}
 win:
   icon: build/icon.png
   executableName: Rodoslov

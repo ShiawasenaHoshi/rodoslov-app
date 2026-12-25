@@ -6,7 +6,11 @@ import { build as vite } from 'vite';
 const out = 'dist-app';
 await rm(out, { recursive: true, force: true });
 const common = { bundle: true, platform: 'node', external: ['electron'], logLevel: 'warning', target: 'node24' };
-await build({ ...common, entryPoints: ['src/app/main/main.ts'], outfile: `${out}/main/main.mjs`, format: 'esm',
+// a packaged build that looks for updates on a fake server; never for a release
+const server = process.env.RODOSLOV_BUILD_UPDATE_SERVER ?? '';
+if (server && process.env.npm_lifecycle_event === 'dist:release') throw new Error('RODOSLOV_BUILD_UPDATE_SERVER is for test builds only');
+if (server) console.warn(`TEST BUILD: updates come from ${server}`);
+await build({ ...common, entryPoints: ['src/app/main/main.ts'], outfile: `${out}/main/main.mjs`, format: 'esm', define: { BUILT_IN_UPDATE_SERVER: JSON.stringify(server) },
   // CommonJS libraries inside the bundle load Node's modules with require
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
 await build({ ...common, entryPoints: ['src/app/preload/preload.ts'], outfile: `${out}/preload/preload.cjs`, format: 'cjs' });

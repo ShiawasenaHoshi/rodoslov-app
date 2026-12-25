@@ -27,7 +27,7 @@ export interface DocState {
 /** Sent when an assistant has changed the tree or wants a record shown. */
 export interface AssistantNews { state?: DocState; text?: string; show?: { table: number; guid: string } }
 export interface HistoryItem { id: number; at: string; kind: string; summary: string }
-export interface AppInfo { version: string; recent: string[]; settings: Record<string, unknown>; /** Name of the computer account, offered as a signature. */ account: string }
+export interface AppInfo { version: string; recent: string[]; settings: Record<string, unknown>; /** Name of the computer account, offered as a signature. */ account: string; /** Whether to ask about checks for new versions; null where the store updates the app. */ updates: { ask: boolean } | null }
 /** One difference between two files, in words. */
 export interface MergeSideInfo { text: string; /** Who set it and when; empty when the file does not say. */ by: string; human: boolean; at: string | null; /** The change is dated in the future or before the one it continues. */ odd: boolean }
 export interface MergeRow {
@@ -40,6 +40,19 @@ export interface MergeView { left: string; right: string; base: string | null; p
 export type MergeChoices = Record<string, 'left' | 'right' | 'both'>;
 /** Guid on the right → its pair on the left, or null for «two different people». */
 export type MergeAnswers = Record<string, string | null>;
+/** One line of what a new version brings; always shown as plain text. */
+export interface NoteLine { kind: 'head' | 'item' | 'text'; text: string }
+export interface UpdateState {
+  /** `opened`: the browser downloads the file. `onquit`: the new version is installed when the app closes. */
+  phase: 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'onquit' | 'opened';
+  /** Whether the card is on the screen. */
+  shown: boolean;
+  version: string; notes: NoteLine[]; way: 'install' | 'browser'; done: number; all: number;
+  /** What to do with the file from the browser. */
+  steps: string;
+  error: string | null;
+}
+export type UpdateAction = 'check' | 'later' | 'skip' | 'cancel' | 'update' | 'install';
 export interface PageSize { width: number; height: number; landscape?: boolean }
 
 /** Every call main answers. The preload passes them through one channel. */
@@ -108,6 +121,9 @@ export type ApiName = keyof Api;
 export type Reply = { ok: true; value: unknown } | { ok: false; error: string };
 
 export interface Bridge extends Api {
+  /** Outside the common queue: a slow network must not hold the window. Returns a line to show, if any. */
+  update(action: UpdateAction): Promise<string | null>;
+  onUpdate(fn: (state: UpdateState) => void): () => void;
   onMenu(fn: (command: string) => void): () => void;
   onState(fn: (state: DocState | null) => void): () => void;
   /** Scans being packed; done equals all at the end. */
