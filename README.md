@@ -66,8 +66,9 @@ Libraries inside the app: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Repo
 
 ## Code signing policy
 
-Released Mac builds are signed with the developer's own Developer ID. **The Windows installer is not signed yet.** We have applied to
-SignPath Foundation, a free programme for open-source projects; until the project is accepted, nothing here is signed by them. The terms it will be signed under:
+Released Mac builds are signed with the developer's own Developer ID. **The Windows installer is not signed.**
+SignPath Foundation, which signs open-source projects free of charge, found this one too young in December 2026 and invited it to apply again once it is better known.
+Nothing here is signed by them. If they accept it later, these terms will hold:
 
 - Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 - Committers and reviewers: [ShiawasenaHoshi](https://github.com/ShiawasenaHoshi). Changes proposed by anybody else are reviewed before they are merged.

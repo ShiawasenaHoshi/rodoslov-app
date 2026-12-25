@@ -1,6 +1,7 @@
 # Signing the Windows installer
 
-State on 2026-12-24: **not signed; the application was sent that day, no answer yet.** The workflow below is a draft: without the variables its signing job is skipped
+State on 2026-12-25: **not signed. SignPath Foundation declined the application of 2026-12-24**: too little public visibility so far, nothing else was named.
+They look at stars, forks, contributors, articles and discussions elsewhere, and sustained activity, and invite to apply again once there is more of that. The workflow below is a draft: without the variables its signing job is skipped
 and releases go out unsigned as before. It has never run against SignPath.
 
 [SignPath Foundation](https://signpath.org/terms) signs open-source programs free of charge. The publisher Windows shows is «SignPath Foundation».
@@ -19,7 +20,7 @@ SmartScreen may still warn at first: a certificate does not remove the warning a
 | Uninstaller, no silent system changes | README, «Code signing policy» |
 | MFA for GitHub and SignPath | on at GitHub; SignPath after acceptance |
 | Product name and version in the signed file | «Родослов» and the version, checked in the 0.2.0 installer |
-| Verifiable reputation | **no**: public since 2026-12-22, no stars, a few downloads |
+| Verifiable reputation | **no**, the reason for the refusal: public since 2026-12-22, no stars, a few downloads |
 
 ## After acceptance
 
