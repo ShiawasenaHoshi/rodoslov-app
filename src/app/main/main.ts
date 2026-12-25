@@ -26,8 +26,9 @@ import type { Answer } from './assistant-socket.ts';
 import { addServer, claudeConfigs, GEMINI_CONNECTORS, geminiLauncher, geminiPrepared, hasGemini, prepareGemini } from './assistant-clients.ts';
 import { OpenDocument } from './document.ts';
 import { errorRu } from './errors-ru.ts';
-import { targetFor } from './release.ts';
-import { Updates } from './updates.ts';
+import { minimumMac } from './mac-zip.ts';
+import { macFits, targetFor } from './release.ts';
+import { Failure, Forged, needsNewer, Updates } from './updates.ts';
 import type { Memo } from './updates.ts';
 
 /** A fake server for tests, built in by scripts/build-app.mjs for a packaged test build; empty in every other. */
@@ -545,8 +546,13 @@ function canReplaceItself(): boolean {
   const bundle = resolve(process.execPath, '../../..');
   try { for (const p of [bundle, dirname(bundle)]) accessSync(p, constants.W_OK); return true; } catch { return false; }
 }
+/** Squirrel's words for a signature that is not ours and for an older version. */
+const isForged = (e: Error): boolean => /did not pass validation|lower version|downgrade/i.test(e.message);
 /** Squirrel.Mac unpacks the file and compares its signature with ours. What it has accepted is installed at the next quit. */
-function giveToSquirrel(file: string, version: string): Promise<void> {
+async function giveToSquirrel(file: string, version: string): Promise<void> {
+  // Squirrel does not look at this, and a version that does not start could not repair itself
+  const needs = await minimumMac(file);
+  if (needs && !macFits(process.getSystemVersion(), needs)) throw new Failure(needsNewer(version, needs, app.getVersion()));
   const feed = `${file}.json`;
   writeFileSync(feed, JSON.stringify({ url: pathToFileURL(file).href, name: version }));
   return new Promise((ok, fail) => {
@@ -558,7 +564,9 @@ function giveToSquirrel(file: string, version: string): Promise<void> {
       if (e) fail(e); else ok();
     };
     const good = (): void => end();
-    const bad = (e: Error): void => { handed = false; end(e); };
+    // an earlier try that went silent may still be installed
+    const before = handed;
+    const bad = (e: Error): void => { handed = before; end(isForged(e) ? new Forged(e.message) : e); };
     const none = (): void => bad(new Error('Squirrel sees no update'));
     // silent for so long, it may still finish and install at the quit, so `handed` stays
     const timer = setTimeout(() => end(new Error('Squirrel does not answer')), 300_000);
@@ -602,7 +610,7 @@ function startUpdates(startedBefore: boolean): void {
   // an error that comes when nobody waits for it any more would otherwise stop the app
   if (isMac) autoUpdater.on('error', (e) => console.error('updates:', e.message));
   updates = new Updates({
-    version: app.getVersion(), target: targetFor(process.platform, { writable: !isMac || canReplaceItself(), appImage: !!process.env.APPIMAGE }), dir: join(app.getPath('userData'), 'update'), server,
+    version: app.getVersion(), target: targetFor(process.platform, { writable: !isMac || canReplaceItself(), appImage: !!process.env.APPIMAGE, ...(isMac ? { system: process.getSystemVersion() } : {}) }), dir: join(app.getPath('userData'), 'update'), server,
     fetch: (url, init) => web.fetch(url, init),
     consent: () => settings.values.updates === true,
     memo: () => (typeof settings.values.updateMemo === 'object' && settings.values.updateMemo !== null ? (settings.values.updateMemo as Memo) : {}),

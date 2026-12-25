@@ -50,6 +50,10 @@ The app shows the release text in its «Что нового», so write it in pl
 Everything from the first line that starts with `**Mac**`, `**Windows**`, `**Linux**` or `**Как поставить` is left out there. Versions 0.2.0 and older do not know about
 updates and have to be replaced by hand once.
 
+**When a new Electron raises the oldest macOS** (now 13, `LSMinimumSystemVersion` in its Info.plist), name both Mac files
+`Rodoslov-<version>-macos<N>-arm64-mac.zip` and `Rodoslov-<version>-macos<N>-arm64.dmg`. Newer apps compare N with the system. 0.3.0 does not: it would install a
+version that cannot start, but it does not know such a name and stays as it is. `tests/app/names.test.ts` fails until the names are changed.
+
 ## Tests
 
 Tests on files made by Genery itself look for them in `tests/fixtures/genery/`, which is not in the repo: those files are

@@ -1,4 +1,4 @@
-// Mac only: a signed test build updates itself from a fake server, and refuses an older and a foreign one.
+// Mac only: a signed test build updates itself from a fake server, and refuses an older one, a foreign one and one for a later macOS.
 // Builds under another app id into the given folder and never touches the installed app or its settings.
 //   node scripts/update-smoke.mjs <folder> [--built]
 import assert from 'node:assert/strict';
@@ -123,10 +123,12 @@ try {
   sh('ditto', '-x', '-k', zipOf(NEW), foreign);
   sh('codesign', '--force', '--deep', '--sign', '-', join(foreign, 'Родослов.app'));
   sh('ditto', '-c', '-k', '--keepParent', join(foreign, 'Родослов.app'), join(root, 'foreign.zip'));
-  for (const [what, zip] of [['an older version of ours', zipOf(OLD)], ['a version signed by somebody else', join(root, 'foreign.zip')]]) {
+  sh('plutil', '-replace', 'LSMinimumSystemVersion', '-string', '99.0', join(foreign, 'Родослов.app/Contents/Info.plist'));
+  sh('ditto', '-c', '-k', '--keepParent', join(foreign, 'Родослов.app'), join(root, 'later.zip'));
+  for (const [what, zip, words] of [['an older version of ours', zipOf(OLD), 'не прошла проверку'], ['a version signed by somebody else', join(root, 'foreign.zip'), 'не прошла проверку'], ['a version for a later macOS', join(root, 'later.zip'), 'нужна macOS 99.0']]) {
     offer = { version: '90.2.0', zip };
     const { a, w } = await start(false);
-    await w.locator('.update-card').getByText('не прошла проверку').waitFor();
+    await w.locator('.update-card').getByText(words).waitFor();
     const pid = a.process().pid;
     await a.close();
     await until('the app to quit', () => !running().includes(pid));

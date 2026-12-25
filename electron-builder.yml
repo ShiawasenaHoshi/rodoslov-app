@@ -8,6 +8,7 @@ mac:
   # the dmg is for people, the zip is what an installed app replaces itself with
   target: [{ target: dmg, arch: [arm64] }, { target: zip, arch: [arm64] }]
   # the app looks for these names in a release, see src/app/main/release.ts
+  # when Electron needs a macOS newer than 13, both Mac names must say so: README.md, releases
   artifactName: Rodoslov-${version}-${arch}-mac.${ext}
   # an older version, even one we have signed, is not installed as an update
   extendInfo: { ElectronSquirrelPreventDowngrades: true }

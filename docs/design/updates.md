@@ -42,6 +42,10 @@ An update is offered when all of this holds: the tag is exactly `vX.Y.Z`; it is 
 numbers; the file this system needs is attached under the expected name with state `uploaded`. Otherwise there is no news yet:
 a release without the Windows file is not offered on Windows. For installing on Mac the file also needs a sha256 `digest`.
 
+A Mac file for a macOS newer than 13 carries it in its name (`-macos15-arm64`). An app on an older system is not offered that version; a
+manual check says which macOS it needs. Because a name can be forgotten, `Info.plist` inside the downloaded zip is read as well before the installer
+gets it (`mac-zip.ts`). Squirrel itself looks at neither.
+
 ## What leaves the computer
 
 A request for a public page, and the file itself after «Обновить». `User-Agent` is the bare word `Rodoslov`, `Accept-Language` is `ru` for everybody; no version, account, identifier,
@@ -69,6 +73,7 @@ README («No network, no accounts») and SECURITY.md («makes no network request
 3. The card says «Версия … готова» with «Перезапустить и обновить». Until this is pressed Squirrel gets nothing,
    because it installs whatever it holds at the next quit.
 4. After the press Squirrel.Mac gets the file through a local `file://` feed, unpacks it and checks the signature against the running app.
+   Refused as not ours or older: the file is deleted. Failed for another reason (no space, no answer): the file stays and the card offers to try again.
 5. Then the usual closing of the document runs: an unfinished card, «Сохранить / Отмена / Не сохранять», the lock and the working copy. On
    «Отмена» the app stays open, and the card says that the update will be installed when Rodoslov is closed.
 6. The app is replaced and starts again; the last file opens if that setting is on.
@@ -110,7 +115,7 @@ that and knows only an address built in with `RODOSLOV_BUILD_UPDATE_SERVER`, whi
 - `tests/ui/updates.test.ts`: the real window; unsaved work before a restart, a save that fails; what the request carries. On a Mac also the way of a release build: the real
   https addresses led to a local server, a redirect followed, a redirect to plain http refused.
 - `node scripts/update-smoke.mjs <folder>` (Mac with a Developer ID, by hand before a release that touches this): two signed builds under a
-  test id. The older becomes the newer and opens the tree again, also while an assistant keeps asking, and at an ordinary quit after «Отмена»; an older build and one signed by somebody else are refused.
+  test id. The older becomes the newer and opens the tree again, also while an assistant keeps asking, and at an ordinary quit after «Отмена»; an older build, one signed by somebody else and one for a later macOS are refused.
 
 Windows and Linux: the choice of the file and the texts are unit-tested; the window with the browser way runs in CI only.
 

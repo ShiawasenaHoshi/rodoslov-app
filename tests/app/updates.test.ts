@@ -1,9 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import yazl from 'yazl';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { isNewer, notesOf, readRelease, targetFor } from '../../src/app/main/release.ts';
-import { Updates } from '../../src/app/main/updates.ts';
+import { isNewer, macFits, notesOf, readRelease, targetFor } from '../../src/app/main/release.ts';
+import { minimumMac } from '../../src/app/main/mac-zip.ts';
+import { Failure, Forged, Updates } from '../../src/app/main/updates.ts';
 import type { Memo, UpdateHost } from '../../src/app/main/updates.ts';
 import type { UpdateState } from '../../src/app/bridge.ts';
 import { removeDir } from '../helpers/kill.ts';
@@ -22,17 +25,17 @@ let states: UpdateState[];
 let opened: string[];
 let prepared: string[];
 let stays: boolean;
-let broken: boolean;
+let broken: Error | null;
 beforeEach(async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   server = await updateServer();
   dir = mkdtempSync(join(tmpdir(), 'rodoslov-update-'));
-  [now, memo, consent, states, opened, prepared, stays, broken] = [1_800_000_000_000, {}, true, [], [], [], false, false];
+  [now, memo, consent, states, opened, prepared, stays, broken] = [1_800_000_000_000, {}, true, [], [], [], false, null];
 });
 afterEach(() => { server.close(); removeDir(dir); vi.restoreAllMocks(); });
 const make = (more: Partial<UpdateHost> = {}): Updates => new Updates({
   version: '0.3.0', target: mac, dir: join(dir, 'update'), server: server.url, fetch: (u, i) => fetch(u, i), consent: () => consent, memo: () => memo, remember: (m) => { memo = m; },
-  tell: (s) => { states.push(s); }, openExternal: async (u) => { opened.push(u); }, prepare: async (f) => { if (broken) throw new Error('signature'); prepared.push(f); }, restart: async () => !stays, now: () => now, ...more,
+  tell: (s) => { states.push(s); }, openExternal: async (u) => { opened.push(u); }, prepare: async (f) => { if (broken) throw broken; prepared.push(f); }, restart: async () => !stays, now: () => now, ...more,
 });
 
 test('versions compare as numbers', () => {
@@ -132,6 +135,9 @@ test('failures are silent by themselves and explained when asked', async () => {
     [() => { server.offer(release('0.4.0', FILE, { tag_name: 'nightly' })); }, /непонятное/, 1],
     [() => { server.offer(' '.repeat(1_100_000)); }, /непонятное/, 1],
     [() => { server.latest = () => {}; }, /интернет/, 1],
+    // cut off in the middle, and gone silent there
+    [() => { server.latest = (_q, r) => { r.writeHead(200, { 'Content-Length': 5000 }).write('{', () => r.destroy()); }; }, /интернет/, 1],
+    [() => { server.latest = (_q, r) => { r.writeHead(200, { 'Content-Length': 5000 }).write('{'); }; }, /интернет/, 1],
   ];
   for (const [set, text, hours] of cases) {
     set();
@@ -205,7 +211,7 @@ test('changed on the disk after the download, or refused by the system: nothing 
   await u.act('install');
   expect(u.current().error).toMatch(/не прошла проверку/);
   expect(prepared).toEqual([]);
-  broken = true;
+  broken = new Forged('signature');
   await u.act('update');
   await u.act('install');
   expect(u.current()).toMatchObject({ phase: 'available', error: expect.stringMatching(/не прошла проверку/) as string });
@@ -300,4 +306,73 @@ test('Windows and Linux: the browser gets our own address, not the one in the an
   expect(u.current().steps).toContain('Rodoslov-Setup-0.4.0-x64.exe');
   await u.act('later');
   expect(u.current().shown).toBe(false);
+});
+
+test('the installer fails for another reason: the good file is kept and not downloaded again', async () => {
+  server.offer(release('0.4.0', FILE), FILE);
+  const u = make();
+  await u.act('check');
+  await u.act('update');
+  broken = new Error('ditto: No space left on device');
+  await u.act('install');
+  expect(u.current()).toMatchObject({ phase: 'available', error: expect.stringMatching(/места на диске/) as string });
+  const n = server.seen.length;
+  broken = null;
+  await u.act('update');
+  expect(u.current()).toMatchObject({ phase: 'ready', error: null });
+  expect(server.seen.length).toBe(n);
+  await u.act('install');
+  expect(prepared).toHaveLength(1);
+});
+
+const rename = (r: Record<string, unknown>, mac: string): Record<string, unknown> => ({ ...r, assets: (r.assets as { name: string }[]).map((a) => ({ ...a, name: a.name.replace('-arm64', `-${mac}-arm64`) })) });
+test('a version for a newer macOS is not offered, and said about when asked', async () => {
+  expect([['13.7.2', '13'], ['14', '14.0'], ['26.1', '15']].every(([a, b]) => macFits(a!, b!))).toBe(true);
+  expect([['13.7.2', '14'], ['14.1', '14.1.1'], ['9', '13']].some(([a, b]) => macFits(a!, b!))).toBe(false);
+  server.offer(rename(release('0.4.0', FILE), 'macos15'), FILE);
+  const old = make({ target: targetFor('darwin', { writable: true, appImage: false, system: '14.6' }) });
+  await old.tick();
+  expect(old.current()).toMatchObject({ phase: 'none', shown: false });
+  expect(await old.act('check')).toMatch(/0\.4\.0 нужна macOS 15 .*0\.3\.0/);
+  const fits = make({ target: targetFor('darwin', { writable: true, appImage: false, system: '15.0' }) });
+  await fits.act('check');
+  await fits.act('update');
+  await fits.act('install');
+  expect(prepared[0]).toContain('Rodoslov-0.4.0-macos15-arm64-mac.zip');
+  for (const writable of [true, false]) {
+    const t = targetFor('darwin', { writable, appImage: false, system: '15.0' });
+    expect(readRelease(rename(release('0.4.0', FILE), 'macos15'), '0.3.0', t)).toMatchObject({ file: t.file('0.4.0').replace('-arm64', '-macos15-arm64') });
+  }
+  expect(readRelease(rename(release('0.4.0', FILE), 'macos15/../x'), '0.3.0', mac)).toBe('incomplete');
+  // what 0.3.0 does with such a release: it does not know such names
+  expect(readRelease(rename(release('0.4.0', FILE), 'macos15'), '0.3.0', mac)).toBe('incomplete');
+});
+
+test('a name that forgot to say it: refused before the installer, in words', async () => {
+  server.offer(release('0.4.0', FILE), FILE);
+  const u = make();
+  await u.act('check');
+  await u.act('update');
+  broken = new Failure('Версии 0.4.0 нужна macOS 15');
+  await u.act('install');
+  expect(u.current()).toMatchObject({ phase: 'available', error: 'Версии 0.4.0 нужна macOS 15' });
+  expect(prepared).toEqual([]);
+});
+
+test('the oldest macOS is read from the app inside the zip', async () => {
+  const zip = async (name: string, text: string): Promise<string> => {
+    const z = new yazl.ZipFile();
+    z.addBuffer(Buffer.from('x'), 'Родослов.app/Contents/Frameworks/A.framework/Resources/Info.plist');
+    z.addBuffer(Buffer.from(text), name);
+    z.end();
+    const f = join(dir, 'a.zip');
+    await pipeline(z.outputStream, createWriteStream(f));
+    return f;
+  };
+  const plist = (v: string): string => `<plist><dict><key>CFBundleName</key><string>1</string>\n<key>LSMinimumSystemVersion</key>\n\t<string>${v}</string></dict></plist>`;
+  expect(await minimumMac(await zip('Родослов.app/Contents/Info.plist', plist('15.0')))).toBe('15.0');
+  expect(await minimumMac(await zip('Родослов.app/Contents/Info.plist', '<plist></plist>'))).toBe(null);
+  expect(await minimumMac(await zip('other.txt', plist('15.0')))).toBe(null);
+  writeFileSync(join(dir, 'a.zip'), 'no zip');
+  expect(await minimumMac(join(dir, 'a.zip'))).toBe(null);
 });
