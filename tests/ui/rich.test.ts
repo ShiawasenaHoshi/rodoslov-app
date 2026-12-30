@@ -60,7 +60,8 @@ beforeAll(async () => {
   put(join(dir, 'user'), 'settings.json', Buffer.from(JSON.stringify({ recent: [], values: { signature: 'Василиса', assistant: 'edit' } })));
   app = await _electron.launch({ args: [REPO, atdb], env: { ...process.env, RODOSLOV_USER_DATA: join(dir, 'user') } as Record<string, string> });
   w = await app.firstWindow();
-  w.setDefaultTimeout(4000);
+  // a click waits for drawn frames, and the virtual display of a build server may give none for seconds after the start
+  w.setDefaultTimeout(process.env.CI ? 20_000 : 4000);
   w.on('pageerror', (e) => problems.push(e.message));
   w.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   await w.locator('.shell').waitFor();
