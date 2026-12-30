@@ -20,6 +20,14 @@ Why through the window and not the file: one writer, one lock, one undo history,
 - Before every edit, undo and save the app asks the user in its own window, with «Нет» as the default, and lists what will
   change (`src/assistant/preview.ts`). The list comes from the edits, not from the model's words. No answer in time, or a
   client that hung up or cancelled, counts as a no.
+- Many records at once: `update_people` makes the same change to everybody who meets a condition or is listed,
+  `change_many` takes up to 1000 different calls of the adding and updating tools. Either is one question, one journal
+  operation and one undo. The question is a window of ours with the whole list and a tick for each record (a system box
+  cannot show 390 names); what is unticked is left out and the assistant is told. It waits 3.5 minutes.
+  - Conditions on dates are strict here: «после 1930» does not count as "born up to 1940". People whose date is vague or
+    missing are named in the answer, not changed.
+  - Values set by a human are skipped and named in the window and in the answer; they are changed one by one, with reasons.
+  - All or nothing: one wrong item and nothing is done. Two items about one record are refused. No deletions in a batch.
 - Edits stay unsaved until the user saves or asks for `save_file`; the first save keeps a `.bak` as always.
 - Edits are refused while any form has typed but unsaved text. Other open dialogs are closed by an edit: they hold old data.
 - If the assistant has deleted anything since the last save, the question before `save_file` says so. Its edits carry `actor = 'agent'` in the journal.

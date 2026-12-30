@@ -13,7 +13,7 @@ import { basename, dirname, extname, join, resolve, sep as sepPath } from 'node:
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { callTool, Refusal } from '../../assistant/assistant.ts';
-import type { AssistantHost } from '../../assistant/assistant.ts';
+import type { AssistantHost, ManyQuestion } from '../../assistant/assistant.ts';
 import { leaveMark, socketFor, updatingMark } from '../../assistant/socket-path.ts';
 import { createArchive, makeRoomFor, restoreArchive } from '../../core/edit/files.ts';
 import { diskName, isRodo, moveSync } from '../../core/platform.ts';
@@ -466,6 +466,30 @@ function switchAssistant(): void {
   if (access() === 'off') { assistant?.close(); assistant = null; } else assistant ??= listenForAssistant(socketPath(), answerAssistant);
 }
 const tell = (news: AssistantNews): void => { win?.webContents.send('assistant', news); };
+/** The question about many records on the screen now. It has a way of its own back: the queue is held by the call that asks. */
+let asking: { id: number; done: (keep: number[] | null) => void } | null = null;
+let asks = 0;
+ipcMain.handle('ask-answer', (e, id: number, keep: number[] | null) => { if (e.sender === win?.webContents && asking?.id === id) asking.done(keep); });
+function askMany(q: ManyQuestion, end: AbortSignal): Promise<number[] | null> {
+  return new Promise((ok) => {
+    const id = ++asks;
+    const w = win;
+    const done = (keep: number[] | null): void => {
+      if (asking?.id !== id) return;
+      asking = null;
+      end.removeEventListener('abort', stop);
+      w?.off('closed', stop);
+      if (w && !w.isDestroyed()) w.webContents.send('ask', null);
+      ok(Array.isArray(keep) ? keep : null);
+    };
+    const stop = (): void => done(null);
+    asking = { id, done };
+    if (!w || end.aborted) { stop(); return; }
+    end.addEventListener('abort', stop);
+    w.on('closed', stop);
+    w.webContents.send('ask', { ...q, id });
+  });
+}
 function hostFor(d: OpenDocument, gone: AbortSignal, client: string): AssistantHost {
   const after = (state: DocState, text: string): void => { decorate(); tell({ state, text }); };
   const ask = async (question: string, detail: string, no: string, yes: string): Promise<void> => {
@@ -484,6 +508,16 @@ function hostFor(d: OpenDocument, gone: AbortSignal, client: string): AssistantH
     confirm: (question, detail) => {
       const n = deletions.get(d) ?? 0;
       return ask(question, n > 0 ? `${detail}\n\nС прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».` : detail, 'Нет', 'Да');
+    },
+    async confirmMany(q) {
+      const end = AbortSignal.any([gone, AbortSignal.timeout(CONFIRM_MANY_WITHIN)]);
+      if (win?.isMinimized()) win.restore();
+      win?.show();
+      const n = deletions.get(d) ?? 0;
+      const keep = await askMany(n > 0 ? { ...q, notes: [...q.notes, `С прошлого сохранения помощник удалял записи, раз: ${n}. Что именно, видно в «Правка → История изменений».`] } : q, end);
+      if (end.aborted) throw new Refusal('Пользователь не ответил на вопрос в окне Родослова. Ничего не сделано.');
+      if (!keep) throw new Refusal('Пользователь ответил «Нет». Ничего не сделано.');
+      return keep;
     },
     confirmOver: (question, detail) => ask(question, detail, 'Оставить как есть', 'Изменить'),
     touched: (edits) => d.touched({ summary: '', edits }),
@@ -511,6 +545,8 @@ const deletions = new WeakMap<OpenDocument, number>();
 const ANSWER_WITHIN = 45_000;
 /** A question nobody answers must not stay on the screen after the client has given up. */
 const CONFIRM_WITHIN = 120_000;
+/** A long list takes longer to read; Claude itself gives up after four minutes. */
+const CONFIRM_MANY_WITHIN = 210_000;
 async function answerAssistant(tool: string, args: unknown, gone: AbortSignal, client: string): Promise<Answer> {
   // just started by the assistant itself: the last file is still being opened
   while (!doc && Date.now() - started < 12_000) await new Promise((r) => setTimeout(r, 200));

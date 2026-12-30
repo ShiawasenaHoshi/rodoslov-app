@@ -15,11 +15,13 @@ import { EVENT_TYPE_NAMES } from '../model/schema-names.ts';
 import { canonicalSurname, makeSearch, normalize } from '../model/search.ts';
 import type { Search } from '../model/search.ts';
 import { anniversaries } from '../model/stats.ts';
-import { preview } from './preview.ts';
+import { preview, titleOf } from './preview.ts';
 import { misfit, TOOLS } from './tools.ts';
 
 /** Starts the title of every edit made through the tools, so the history tells them from the user's own. */
 export const MARK = 'Помощник: ';
+export interface ManyRow { id: number; title: string; lines: string[] }
+export interface ManyQuestion { title: string; notes: string[]; rows: ManyRow[] }
 export interface AssistantHost {
   /** Same object until the tree changes. */
   model(): Model;
@@ -29,6 +31,8 @@ export interface AssistantHost {
   busy(): boolean;
   /** Asks the user in the window, every time. Throws a Refusal unless the answer is yes. */
   confirm(question: string, detail: string): Promise<void>;
+  /** One question about many records; the answer is which of them to change. Throws a Refusal like confirm. */
+  confirmMany(q: ManyQuestion): Promise<readonly number[]>;
   apply(summary: string, edits: Edit[], agreed?: { reasons: string }): Promise<Record<string, string>>;
   /** Human decisions these edits would change; none in a file that does not keep who set what. */
   touched?(edits: Edit[]): readonly HumanFact[];
@@ -151,15 +155,17 @@ function decisions(m: Model, facts: readonly HumanFact[]): string {
   return rows.length > 15 ? [...rows.slice(0, 15), `… и ещё: ${rows.length - 15}`].join('\n') : rows.join('\n');
 }
 
-const within = (d: GDate | null, from: unknown, to: unknown): boolean => {
+/** `sure`: the whole span of the date is inside; otherwise an overlap is enough. */
+const within = (d: GDate | null, from: unknown, to: unknown, sure = false): boolean => {
   if (from === undefined && to === undefined) return true;
   if (!d) return false;
   const y = yearsOf(d);
   if (y.min === null && y.max === null) return false;
+  if (sure) return (from === undefined || (y.min ?? -Infinity) >= (from as number)) && (to === undefined || (y.max ?? Infinity) <= (to as number));
   return (from === undefined || (y.max ?? Infinity) >= (from as number)) && (to === undefined || (y.min ?? -Infinity) <= (to as number));
 };
 const placeHas = (m: Model, place: number | null, word: string): boolean => place !== null && normalize(m.placeName(place)).includes(word);
-function listPeople(m: Model, a: Args): string {
+function peopleWhere(m: Model, a: Args, sure = false): number[] {
   const surname = a.surname === undefined ? null : canonicalSurname(String(a.surname));
   const name = normalize(String(a.name ?? ''));
   const place = normalize(String(a.place ?? ''));
@@ -169,11 +175,11 @@ function listPeople(m: Model, a: Args): string {
     && normalize(m.givenName(id)).startsWith(name)
     && (a.sex === undefined || sex === (a.sex === 'male' ? 1 : 2))
     && (a.living === undefined || m.isAlive(id) === a.living)
-    && within(when(m.birthEvent(id)), a.born_from, a.born_to) && within(when(m.deathEvent(id)), a.died_from, a.died_to)
+    && within(when(m.birthEvent(id)), a.born_from, a.born_to, sure) && within(when(m.deathEvent(id)), a.died_from, a.died_to, sure)
     && (place === '' || placeHas(m, m.link(T.Person, id, F.Residence)?.recId ?? null, place) || m.eventsOf(id).some((e) => placeHas(m, m.eventPlace(e.eventId), place))));
-  found.sort((x, y) => m.fullName(x.id).localeCompare(m.fullName(y.id), 'ru'));
-  return page(found, a, (p) => person(m, p.id), 'Таких людей в древе нет.');
+  return found.map((p) => ({ id: p.id, name: m.fullName(p.id) })).sort((x, y) => x.name.localeCompare(y.name, 'ru')).map((p) => p.id);
 }
+const listPeople = (m: Model, a: Args): string => page(peopleWhere(m, a), a, (p) => person(m, p), 'Таких людей в древе нет.');
 function eventTypeId(m: Model, name: unknown): number {
   const want = normalize(String(name));
   const own = m.layer.eventTypes.filter((t) => !t.builtIn).map((t) => t.ref.recId);
@@ -276,11 +282,10 @@ function setPerson(m: Model, d: Draft, target: Target, id: number | null, a: Arg
   if (e && given(a, 'death_reason')) d.text(e, F.DeathReason, words(a, 'death_reason'));
 }
 
-interface Change { summary: string; edits: Edit[]; done: (m: Model, refs: Record<string, string>) => string }
+interface Change { /** Worth telling the user in any case. */ warn?: string; summary: string; edits: Edit[]; done: (m: Model, refs: Record<string, string>) => string }
 
-function addPerson(m: Model, a: Args): Change {
+function addPerson(m: Model, a: Args, d = new Draft(m)): Change {
   if (!words(a, 'surname') && !words(a, 'name')) no('Нужны хотя бы имя или фамилия.');
-  const d = new Draft(m);
   const rel = a.relation as string | undefined;
   if ((rel === undefined) !== (a.relative_id === undefined)) no('relative_id и relation указываются вместе.');
   const relSex = rel === undefined ? undefined : ['father', 'husband', 'son', 'brother'].includes(rel) ? 1 as const : 2 as const;
@@ -332,6 +337,7 @@ function addPerson(m: Model, a: Args): Change {
   }
   const key = target.slice(1);
   return {
+    ...(twin === undefined ? {} : { warn: `человек с таким же именем уже был: ${person(m, twin)}` }),
     summary: `новый человек — ${[words(full, 'surname'), words(full, 'name')].filter(Boolean).join(' ')}`, edits: d.edits,
     done: (now, refs) => `Добавлено.\n${record(now, T.Person, now.meta(refs[key]!)!.recId)}${twin === undefined ? '' : `\nВнимание: человек с таким же именем уже был: ${person(m, twin)}. Если это он, отмените добавление через undo_last.`}`,
   };
@@ -341,10 +347,9 @@ function descends(m: Model, who: number, from: number): boolean {
   for (const p of seen) for (const c of m.children(p)) { if (c === who) return true; seen.add(c); }
   return false;
 }
-function updatePerson(m: Model, a: Args): Change {
+function updatePerson(m: Model, a: Args, d = new Draft(m)): Change {
   const id = findPerson(m, a.id);
   const guid = m.guidOf(T.Person, id)!;
-  const d = new Draft(m);
   if (given(a, 'sex')) d.edits.push({ op: 'cols', target: guid, cols: { sex: a.sex === 'male' ? 1 : 2 } });
   setPerson(m, d, guid, id, a);
   for (const which of ['father', 'mother'] as const) {
@@ -380,23 +385,21 @@ function setEvent(m: Model, d: Draft, target: Target, id: number | null, type: n
   setComment(m, d, target, T.Event, id, F.EventComment, a);
   setFields(m, d, target, T.Event, type, a.fields);
 }
-function addEvent(m: Model, a: Args): Change {
+function addEvent(m: Model, a: Args, d = new Draft(m)): Change {
   const type = eventTypeId(m, a.type);
   if (type === 1 || type === 2) no('Рождение и смерть записываются через add_person и update_person.');
   const list = seats(m, type, a.participants, []);
   if (list.length === 0) no('Нужен хотя бы один участник.');
-  const d = new Draft(m);
   const target = d.create('event', { eventType: type });
   for (const s of list) d.edits.push({ op: 'join', event: target, person: m.guidOf(T.Person, s.person)!, role: s.role });
   setEvent(m, d, target, null, type, a);
   const key = target.slice(1);
   return { summary: `новое событие — ${m.eventTypeName(type)}`, edits: d.edits, done: (now, refs) => `Добавлено.\n${record(now, T.Event, now.meta(refs[key]!)!.recId)}` };
 }
-function updateEvent(m: Model, a: Args): Change {
+function updateEvent(m: Model, a: Args, d = new Draft(m)): Change {
   const r = find(m, a.id);
   if (r.table !== T.Event) no('Это не событие.');
   const type = m.events.get(r.id)!.type;
-  const d = new Draft(m);
   const now = m.participants(r.id);
   const out = new Set(((a.remove_participants ?? []) as string[]).map((x) => findPerson(m, x)));
   for (const p of out) {
@@ -410,13 +413,12 @@ function updateEvent(m: Model, a: Args): Change {
   setEvent(m, d, r.guid, r.id, type, a);
   return { summary: `правка события — ${m.eventTypeName(type)}`, edits: d.edits, done: (after) => `Изменено.\n${record(after, T.Event, after.meta(r.guid)!.recId)}` };
 }
-function addSource(m: Model, a: Args): Change {
+function addSource(m: Model, a: Args, d = new Draft(m)): Change {
   const to = find(m, a.to_id);
   if (to.table !== T.Person && to.table !== T.Event) no('Источник можно указать у человека или события.');
   const name = words(a, 'source');
   const old = m.layer.sources.find((s) => s.meta.guid === name.toLowerCase() || normalize(m.sourceTitle(s.meta.recId)) === normalize(name));
   if (!old && /^[0-9a-f]{32}$/i.test(name)) no('Источника с таким id нет.');
-  const d = new Draft(m);
   const from = d.target(T.Source, old ? { id: old.meta.recId } : { create: name })!;
   d.edits.push({ op: 'link', ref: 'link', kind: 'source', from, to: to.guid });
   if (words(a, 'position')) d.text('$link', F.CitePosition, words(a, 'position'));
@@ -432,7 +434,156 @@ function deleteRecord(m: Model, a: Args): Change {
     done: (now) => { const gone = m.events.size - now.events.size - (r.table === T.Event ? 1 : 0); return `Удалено: ${KINDS[r.table]!.toLowerCase()} ${title}.${gone > 0 ? ` Вместе с ним удалено событий: ${gone}.` : ''} Вернуть можно через undo_last.`; },
   };
 }
-const CHANGES: Readonly<Record<string, (m: Model, a: Args) => Change>> = { add_person: addPerson, update_person: updatePerson, add_event: addEvent, update_event: updateEvent, add_source: addSource, delete_record: deleteRecord };
+const CHANGES: Readonly<Record<string, (m: Model, a: Args, d?: Draft) => Change>> = { add_person: addPerson, update_person: updatePerson, add_event: addEvent, update_event: updateEvent, add_source: addSource, delete_record: deleteRecord };
+
+// ── many at once ──
+const MANY = 1000;
+interface Item { tool: string; args: Args }
+interface Part { edits: Edit[]; change: Change }
+/** An edit that leaves everything as it is. */
+function idle(m: Model, e: Edit): boolean {
+  if (e.op === 'setParent') { const o = m.meta(e.child); const now = o ? (e.which === 'father' ? m.father(o.recId) : m.mother(o.recId)) : null; return o !== undefined && (now === null ? null : m.guidOf(T.Person, now)) === e.parent; }
+  if (e.op === 'cols') { const o = m.meta(e.target); return o?.recTable === T.Person && Object.keys(e.cols).join() === 'sex' && m.persons.get(o.recId)!.sex === e.cols.sex; }
+  if (e.op !== 'set') return false;
+  const o = m.meta(e.target);
+  if (!o) return false;
+  const now = m.value(o.recTable, o.recId, e.field);
+  const v = e.value;
+  if (!now || v === null) return !now && v === null;
+  if (v.kind === 'str') return now.kind === 'str' && m.str(o.recTable, o.recId, e.field) === v.text;
+  if (v.kind === 'num') return now.kind === 'num' && now.num === v.num && (now.num2 ?? null) === (v.num2 ?? null);
+  if (v.kind === 'link') return now.kind === 'link' && m.guidOf(now.link.recTable, now.link.recId) === v.to;
+  const was = m.date(o.recTable, o.recId, e.field);
+  const flat = (d: GDate): string => [d.type, d.calendar, d.calendar2, d.first.d, d.first.m, d.first.y, d.second.d, d.second.m, d.second.y].join();
+  return was !== null && flat(was) === flat(v.date);
+}
+const filled = (m: Model, e: Edit): boolean => {
+  const o = e.op === 'set' || e.op === 'cols' ? m.meta(e.target) : undefined;
+  if (!o) return false;
+  return e.op === 'set' ? m.value(o.recTable, o.recId, e.field) !== undefined : Boolean(m.persons.get(o.recId)?.sex);
+};
+/** One draft for all, so that a place new to several records is created once. */
+function assemble(m: Model, items: readonly Item[], onlyEmpty: boolean, same = false): Part[] {
+  const d = new Draft(m);
+  const wrong: string[] = [];
+  const parts = items.flatMap(({ tool, args }, i): Part[] => {
+    const from = d.edits.length;
+    try {
+      const change = CHANGES[tool]!(m, args, d);
+      return [{ change, edits: d.edits.slice(from).filter((e) => !idle(m, e) && !(onlyEmpty && filled(m, e))) }];
+    } catch (e) {
+      if (!(e instanceof Refusal)) throw e;
+      wrong.push(`${same ? '' : `№ ${i + 1}, ${tool}: `}${e.message}`);
+      return [];
+    }
+  });
+  // the same mistake in a value common to all is said once
+  const said = [...new Set(wrong)];
+  if (said.length) no(`Ничего не сделано, сначала исправьте:\n${said.slice(0, 20).join('\n')}${said.length > 20 ? `\n… и ещё: ${said.length - 20}` : ''}`);
+  return parts;
+}
+/** Every item is made from the tree as it is now, so two about one record would overwrite each other. */
+function clashes(m: Model, items: readonly Item[]): void {
+  const seen = new Map<string, number>();
+  items.forEach(({ tool, args }, i) => {
+    const guid = (x: unknown): string => String(x).trim().replace(/^\[|\]$/g, '').toLowerCase();
+    const parent = tool === 'add_person' && (args.relation === 'father' || args.relation === 'mother');
+    const key = tool.startsWith('update_') ? guid(args.id) : parent ? `${guid(args.relative_id)} ${String(args.relation)}` : null;
+    if (key === null) return;
+    const other = seen.get(key) ?? (parent ? seen.get(key.split(' ')[0]!) : seen.get(`${key} father`) ?? seen.get(`${key} mother`));
+    if (other !== undefined) no(`Правки № ${other + 1} и № ${i + 1} об одной записи. Объедините их в одну или сделайте вторую отдельно. Ничего не сделано.`);
+    seen.set(key, i);
+  });
+  const parents = new Map<number, Map<string, number | null>>();
+  for (const { tool, args } of items) if (tool === 'update_person') for (const k of ['father_id', 'mother_id']) if (given(args, k)) { const c = findPerson(m, args.id); parents.set(c, (parents.get(c) ?? new Map()).set(k, words(args, k) ? findPerson(m, args[k]) : null)); }
+  const up = (p: number): number[] => (['father_id', 'mother_id'] as const).flatMap((k) => { const s = parents.get(p); const x = s?.has(k) ? s.get(k)! : k === 'father_id' ? m.father(p) : m.mother(p); return x === null ? [] : [x]; });
+  for (const start of parents.keys()) {
+    const known = new Set(up(start));
+    for (const p of known) { if (p === start) no(`${person(m, start)} после этих правок окажется собственным предком. Ничего не сделано.`); for (const x of up(p)) known.add(x); }
+  }
+}
+const names = (rows: readonly string[], max = 40): string => `${rows.slice(0, max).map((r) => `\n- ${r}`).join('')}${rows.length > max ? `\n… и ещё: ${rows.length - max}` : ''}`;
+
+async function changeMany(h: AssistantHost, tool: string, a: Args): Promise<string> {
+  const m = h.model();
+  let items: Item[];
+  /** For the assistant: who was left out and why. */
+  const left: string[] = [];
+  const onlyEmpty = a.only_empty === true;
+  if (tool === 'update_people') {
+    const set = a.set as Args;
+    if (Object.keys(set).filter((k) => k !== 'old_style').length === 0) no('Не указано, что менять: set пустой.');
+    if ((a.where === undefined) === (a.ids === undefined)) no('Нужно что-то одно: where или ids.');
+    const except = new Set(((a.except_ids ?? []) as string[]).map((x) => findPerson(m, x)));
+    let people: number[];
+    if (a.ids !== undefined) people = [...new Set((a.ids as string[]).map((x) => findPerson(m, x)))];
+    else {
+      const w = a.where as Args;
+      if (Object.keys(w).length === 0) no('Условия не указаны. Чтобы изменить всех, назовите условие явно, например living.');
+      people = peopleWhere(m, w, true);
+      const { born_from: _a, born_to: _b, died_from: _c, died_to: _d, ...rest } = w;
+      if (Object.keys(rest).length < Object.keys(w).length) {
+        const sure = new Set(people);
+        const vague = peopleWhere(m, w).filter((p) => !sure.has(p) && !except.has(p));
+        if (vague.length) left.push(`Дата неточная, по ней не решить, подходит ли человек (${vague.length}):${names(vague.map((p) => person(m, p)))}`);
+        const has = (e: number | null): boolean => { const d = e === null ? null : m.eventDate(e); const y = d && yearsOf(d); return Boolean(y && (y.min !== null || y.max !== null)); };
+        const asks = (k: string): boolean => given(w, `${k}_from`) || given(w, `${k}_to`);
+        const none = peopleWhere(m, rest).filter((p) => !except.has(p) && ((asks('born') && !has(m.birthEvent(p))) || (asks('died') && !has(m.deathEvent(p)))));
+        if (none.length) left.push(`Нужная дата не записана (${none.length}):${names(none.map((p) => person(m, p)))}`);
+      }
+    }
+    items = people.filter((p) => !except.has(p)).map((p) => ({ tool: 'update_person', args: { ...set, id: m.guidOf(T.Person, p)! } }));
+    if (items.length === 0) no(['Подходящих людей нет, ничего не сделано.', ...left].join('\n'));
+  } else {
+    items = (a.changes as Item[]).map((x) => ({ tool: x.tool, args: x.args }));
+    if (items.length === 0) no('Не указано, что менять: changes пустой.');
+    const bad = items.flatMap((x, i) => { const why = misfit(TOOLS.find((t) => t.name === x.tool)!.schema, x.args); return why ? [`№ ${i + 1}, ${x.tool}: ${why}`] : []; });
+    if (bad.length) no(`Ничего не сделано, сначала исправьте:${names(bad, 20)}`);
+    clashes(m, items);
+  }
+  if (items.length > MANY) no(`Слишком много за один раз: ${items.length}, можно до ${MANY}. Разделите, например, по годам.`);
+
+  let parts = assemble(m, items, onlyEmpty, tool === 'update_people');
+  const about = (i: number): string => { const { tool: t, args } = items[i]!; return t.startsWith('update_') ? titleOf(m, find(m, args.id).guid) : parts[i]!.change.summary.replace(/^./, (c) => c.toUpperCase()); };
+  let rows = parts.flatMap((p, i) => (p.edits.length ? [i] : []));
+  if (rows.length < parts.length) left.unshift(`${onlyEmpty ? 'Уже заполнено' : 'Уже так и стоит'}, менять нечего: ${parts.length - rows.length}.`);
+  if (rows.length === 0) no(['Ничего не сделано.', ...left].join('\n'));
+  const joined = (): Edit[] => rows.flatMap((i) => parts[i]!.edits);
+  const notes: string[] = [];
+  if ((h.touched?.(joined()) ?? []).length > 0) {
+    const his = rows.filter((i) => (h.touched!(assemble(m, [items[i]!], onlyEmpty)[0]!.edits)).length > 0);
+    if (his.length) {
+      const what = his.map(about);
+      notes.push(`Не тронуто, потому что это поставил человек (${his.length}): ${what.slice(0, 5).join('; ')}${his.length > 5 ? ` и ещё ${his.length - 5}` : ''}`);
+      left.push(`Поставил человек, пачкой такое не меняется (${his.length}):${names(what)}\nЕсли пользователь хочет это рассмотреть, предложите правку по одной записи через ${tool === 'update_people' ? 'update_person' : 'отдельный вызов'} с доводами в reasons.`);
+      const skip = new Set(his);
+      items = items.filter((_, i) => !skip.has(i));
+      parts = items.length ? assemble(m, items, onlyEmpty) : [];
+      rows = parts.flatMap((p, i) => (p.edits.length ? [i] : []));
+      if (rows.length === 0) no(['Ничего не сделано.', ...left].join('\n'));
+    }
+    if (h.touched!(joined()).length > 0) no('Вместе эти правки меняют то, что поставил человек. Ничего не сделано, внесите их по одной.');
+  }
+
+  const all = joined();
+  const shown = rows.map((i): ManyRow => {
+    const title = about(i);
+    const lines = preview(m, parts[i]!.edits, all).split('\n').filter((l) => l !== title && !(l.startsWith('  • ') && l.endsWith(`: ${title}`)));
+    return { id: i, title, lines };
+  });
+  for (const i of rows) if (parts[i]!.change.warn) notes.push(`${about(i)}: ${parts[i]!.change.warn!.replaceAll(/ \[[0-9a-f]{32}\]/g, '')}`);
+  const yes = new Set(await h.confirmMany({ title: `Помощник просит внести правок: ${rows.length}`, notes, rows: shown }));
+  if (h.model() !== m) no('Пока вы отвечали, древо изменилось. Ничего не сделано, повторите.');
+  const off = rows.filter((i) => !yes.has(i)).map(about);
+  items = rows.filter((i) => yes.has(i)).map((i) => items[i]!);
+  if (items.length === 0) no('Пользователь снял все галочки. Ничего не сделано.');
+  parts = assemble(m, items, onlyEmpty);
+  const refs = await h.apply(`${MARK}${tool === 'update_people' ? 'одинаковая правка, людей' : 'правок сразу'}: ${items.length}`, parts.flatMap((p) => p.edits));
+  const now = h.model();
+  const made = parts.flatMap((p, i) => { const c = items[i]!.tool.startsWith('add_') && p.edits.find((e) => e.op === 'create' && (e.table === 'person' || e.table === 'event')); const x = c && c.op === 'create' ? now.meta(refs[c.ref]!) : undefined; return x ? [line(now, x.recTable, x.recId)] : []; });
+  return [`Внесено правок: ${items.length}. Отменить все разом можно через undo_last.`, ...(made.length ? [`Новые записи:${names(made, 200)}`] : []),
+    ...(off.length ? [`Пользователь снял галочки, это не менялось и повторять не надо (${off.length}):${names(off)}`] : []), ...left, 'Правки ещё не сохранены в файл.'].join('\n');
+}
 
 function answer(m: Model, h: AssistantHost, tool: string, a: Args): string {
   switch (tool) {
@@ -481,6 +632,7 @@ export async function callTool(h: AssistantHost, name: string, args: unknown): P
     await h.undo();
     return `Отменено: ${last.slice(MARK.length)}.`;
   }
+  if (name === 'update_people' || name === 'change_many') return cut(await changeMany(h, name, a));
   const m = h.model();
   const change = CHANGES[name]!(m, a);
   if (change.edits.length === 0) no('Не указано, что менять.');

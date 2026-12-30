@@ -21,6 +21,7 @@ async function open(say: { over: boolean }) {
   const h: AssistantHost = {
     model: () => d.model(), file: () => ({ name: 'x', dirty: d.dirty, undo: d.lastEdit() }), canEdit: () => true, busy: () => false,
     confirm: async (q) => { asked.push(q); }, confirmOver: async (q, detail) => { asked.push(`${q}\n${detail}`); if (!say.over) throw new Error('Оставить как есть'); },
+    confirmMany: async (q) => { asked.push(JSON.stringify(q)); return q.rows.map((r) => r.id); },
     touched: (edits) => d.touched({ summary: '', edits }), authors: () => d.authors(),
     apply: async (summary, edits, agreed) => (await d.apply({ summary, edits }, 'agent', AI, agreed && { ...HUMAN, how: 'assistant', note: agreed.reasons })).refs,
     agreedLast: () => d.agreedLast(), undo: async () => { await d.undo(); }, save: async () => { await d.save(); }, show: () => {},
@@ -90,5 +91,17 @@ it('deleting takes the same way, other values take the usual question, and the r
 });
 
 it('every tool that edits can pass reasons', () => {
-  for (const t of TOOLS) if (t.kind !== 'read' && !['undo_last', 'save_file'].includes(t.name)) expect(t.schema.properties).toHaveProperty('reasons');
+  for (const t of TOOLS) if (t.kind !== 'read' && !['undo_last', 'save_file', 'update_people', 'change_many'].includes(t.name)) expect(t.schema.properties).toHaveProperty('reasons');
+});
+
+it('a batch leaves alone what a human has set, and says so', async () => {
+  const { d, ids, asked, call } = await open({ over: true });
+  const job = (g: string) => d.model().str(13, d.model().meta(g)!.recId, F.Occupation);
+  const said = await call('update_people', { ids: [ids.ivan1, ids.petr], set: { occupation: 'купец' } });
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toContain('Не тронуто, потому что это поставил человек (1)');
+  expect(said).toMatch(/Внесено правок: 1\.[^]*Поставил человек/);
+  expect([job(ids.ivan1!), job(ids.petr!)]).toEqual(['сапожник', 'купец']);
+  await expect(call('update_people', { ids: [ids.ivan1], set: { occupation: 'купец' } })).rejects.toThrow(/Поставил человек/);
+  await d.close(false);
 });

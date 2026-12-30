@@ -87,6 +87,21 @@ test('off by default, then reads, then edits in front of the user', async () => 
   await w.locator('dialog').getByRole('button', { name: 'Отмена' }).click();
   await expect.poll(async () => (await call('update_person', { id, occupation: 'пекарь' })).error).toBe(false);
 
+  // many at once: our own window with ticks; closing it is a no
+  const many = { where: { sex: 'male' }, set: { occupation: 'мельник' } };
+  const box = w.locator('dialog', { hasText: 'Помощник просит внести правок' });
+  const refused = call('update_people', many);
+  await box.waitFor();
+  if (process.env.SHOT) await w.screenshot({ path: process.env.SHOT });
+  await w.keyboard.press('Escape');
+  expect((await refused).text).toContain('«Нет»');
+  const agreed = call('update_people', many);
+  await box.locator('.ask-rows .check').nth(1).click();
+  await box.getByRole('button', { name: /^Внести/ }).click();
+  expect((await agreed).text).toMatch(/Внесено правок: \d+[^]*снял галочки[^]*\(1\)/);
+  await box.waitFor({ state: 'detached' });
+  expect(await call('undo_last')).toMatchObject({ error: false });
+
   // after a deletion the file is saved only with the user's word
   await call('delete_record', { id });
   await answer(0);

@@ -25,5 +25,7 @@ contextBridge.exposeInMainWorld('rodoslov', {
   onMenu: on('menu'),
   onState: on('state'),
   onAssistant: on('assistant'),
+  onAsk: on('ask'),
+  answerAsk: (id: number, keep: number[] | null) => ipcRenderer.invoke('ask-answer', id, keep),
   onProgress: on('progress'),
 });

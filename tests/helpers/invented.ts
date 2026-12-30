@@ -13,7 +13,7 @@ export async function openFor(file: string) {
   const state = { say: 'yes' as Say, edit: true };
   const h: AssistantHost = {
     model: () => d.model(), file: () => ({ name: 'Проба.atdb', dirty: d.dirty, undo: d.lastEdit() }), canEdit: () => state.edit, busy: () => false,
-    confirm: async (question, detail) => { asked.push({ question, detail }); if (state.say === 'no') throw new Error('Пользователь ответил «Нет». Ничего не сделано.'); },
+    confirmMany: async (q) => q.rows.map((r) => r.id), confirm: async (question, detail) => { asked.push({ question, detail }); if (state.say === 'no') throw new Error('Пользователь ответил «Нет». Ничего не сделано.'); },
     apply: async (summary, edits) => (await d.apply({ summary, edits }, 'agent')).refs, undo: async () => { await d.undo(); }, save: async () => { await d.save(); }, show: () => {},
   };
   return { d, h, asked, state, call: (name: string, args: object = {}) => callTool(h, name, args) };

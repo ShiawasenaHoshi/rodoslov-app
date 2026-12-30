@@ -8,25 +8,27 @@ import { addServer, geminiLauncher, prepareGemini } from '../../src/app/main/ass
 import { listenForAssistant } from '../../src/app/main/assistant-socket.ts';
 import { OpenDocument } from '../../src/app/main/document.ts';
 import { callTool } from '../../src/assistant/assistant.ts';
-import type { AssistantHost } from '../../src/assistant/assistant.ts';
+import type { AssistantHost, ManyQuestion } from '../../src/assistant/assistant.ts';
 import { jsonSchema, misfit, TOOLS } from '../../src/assistant/tools.ts';
 import { verify } from '../../src/core/workspace/export.ts';
+import { yearsOf } from '../../src/model/dates-util.ts';
 import { F, T } from '../../src/model/fields.ts';
 import { makeTempDir, sampleTree } from '../helpers/fixtures.ts';
 
-async function open(opts: { edit?: boolean; busy?: boolean } = {}) {
+async function open(opts: { edit?: boolean; busy?: boolean; untick?: number[] } = {}) {
   const file = join(await makeTempDir(), 'Pushkin.atdb');
   cpSync(sampleTree(), file);
   const d = await OpenDocument.open(file);
   const shown: string[] = [];
+  const asked: ManyQuestion[] = [];
   const h: AssistantHost = {
-    model: () => d.model(), file: () => ({ name: 'Pushkin.atdb', dirty: d.dirty, undo: d.lastEdit() }), canEdit: () => opts.edit ?? true, busy: () => opts.busy ?? false, confirm: async () => {},
+    model: () => d.model(), file: () => ({ name: 'Pushkin.atdb', dirty: d.dirty, undo: d.lastEdit() }), confirmMany: async (q) => { asked.push(q); return q.rows.map((r) => r.id).filter((i) => !(opts.untick ?? []).includes(i)); }, canEdit: () => opts.edit ?? true, busy: () => opts.busy ?? false, confirm: async () => {},
     apply: async (summary, edits) => (await d.apply({ summary, edits })).refs, undo: async () => { await d.undo(); }, save: async () => { await d.save(); }, show: (_t, g) => { shown.push(g); },
   };
   const call = (name: string, args: object = {}) => callTool(h, name, args);
   const id = (name: string): string => { const m = d.model(); const p = [...m.persons.keys()].filter((x) => m.fullName(x).replaceAll(/\s+/g, ' ') === name); expect(p, name).toHaveLength(1); return m.guidOf(T.Person, p[0]!)!; };
   const rec = (guid: string): number => d.model().meta(guid)!.recId;
-  return { d, file, call, id, rec, shown };
+  return { d, file, call, id, rec, shown, asked };
 }
 const LEV = 'Пушкин Лев Сергеевич';
 
@@ -59,7 +61,7 @@ describe('reading', () => {
   });
   it('refuses to edit when only reading is allowed or a card is half filled', async () => {
     const a = await open({ edit: false });
-    for (const t of TOOLS.filter((x) => x.kind !== 'read')) await expect(a.call(t.name, t.name === 'add_event' ? { type: 'Свадьба', participants: [] } : t.name === 'add_source' ? { to_id: 'x', source: 'x' } : t.schema.required?.length ? { id: 'x' } : {}), t.name).rejects.toThrow(/не разрешены/);
+    for (const t of TOOLS.filter((x) => x.kind !== 'read')) await expect(a.call(t.name, t.name === 'add_event' ? { type: 'Свадьба', participants: [] } : t.name === 'add_source' ? { to_id: 'x', source: 'x' } : t.name === 'update_people' ? { set: {} } : t.name === 'change_many' ? { changes: [] } : t.schema.required?.length ? { id: 'x' } : {}), t.name).rejects.toThrow(/не разрешены/);
     const b = await open({ busy: true });
     await expect(b.call('add_person', { name: 'Тест' })).rejects.toThrow(/недописанным/);
     expect(a.d.dirty || b.d.dirty).toBe(false);
@@ -134,6 +136,80 @@ describe('writing', () => {
     ] as const) await expect(call(name, args), `${name} ${JSON.stringify(args)}`).rejects.toThrow(why);
     expect(d.dirty).toBe(false);
   });
+});
+
+describe('many at once', () => {
+  it('marks everybody born up to a year as dead with one question and one undo', async () => {
+    const { d, call, asked } = await open();
+    const born = () => { const m = d.model(); return [...m.persons.keys()].filter((p) => { const b = m.birthEvent(p); const y = b === null ? null : m.eventDate(b); return y && yearsOf(y).max !== null && yearsOf(y).max! <= 1880; }); };
+    const alive = () => born().filter((p) => d.model().isAlive(p));
+    const add = (name: string, birth_date?: string) => ({ tool: 'add_person', args: { name, ...(birth_date ? { birth_date } : {}) } });
+    await call('change_many', { changes: [add('Ранний', '1850'), add('Точный', '1880'), add('Поздний', '1881'), add('Смутный', 'после 1870'), add('Прежний', 'до 1880'), add('Безродный')] });
+    expect(asked).toHaveLength(1);
+    const before = alive().length;
+    expect(before).toBeGreaterThanOrEqual(3);
+    const said = await call('update_people', { where: { born_to: 1880, living: true }, set: { dead: true } });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.rows).toHaveLength(before);
+    expect(new Set(asked[1]!.rows.map((r) => r.lines.join()))).toEqual(new Set(['Новое событие: Смерть']));
+    expect(said).toMatch(/Дата неточная[^]*Смутный[^]*не записана[^]*Безродный/);
+    expect(said).not.toContain('Поздний');
+    expect(alive()).toEqual([]);
+    const living = (n: string) => { const m = d.model(); return m.isAlive([...m.persons.keys()].find((p) => m.givenName(p) === n)!); };
+    expect(['Поздний', 'Смутный', 'Безродный', 'Прежний'].map(living)).toEqual([true, true, true, false]);
+    await expect(call('update_people', { where: { born_to: 1880 }, set: { dead: true } })).rejects.toThrow(/Уже так и стоит/);
+    await call('undo_last');
+    expect(alive()).toHaveLength(before);
+    await call('undo_last');
+    expect(d.model().persons.size).toBe(53);
+  });
+  it('makes a new place once, skips what is written and leaves out the unticked', async () => {
+    const { d, call, id, rec, asked } = await open({ untick: [0] });
+    const sergey = d.model().guidOf(T.Person, d.model().father(rec(id(LEV)))!)!;
+    const places = d.model().layer.places.length;
+    const ids = [sergey, id(LEV), ...d.model().layer.persons.map((p) => p.meta.guid).filter((g) => g !== sergey && g !== id(LEV)).slice(0, 3)];
+    expect(await call('update_people', { ids, set: { residence: 'Пробная губерния, Пробное' } })).toMatch(/Внесено правок: 4[^]*снял галочки[^]*Сергей/);
+    const m = d.model();
+    expect(m.layer.places.length).toBe(places + 2);
+    expect(ids.map((g) => m.placeName(m.link(T.Person, rec(g), F.Residence)?.recId ?? 0)).filter((x) => x === 'Пробная губерния, Пробное')).toHaveLength(4);
+    asked.length = 0;
+    await call('update_people', { ids, only_empty: true, set: { residence: 'Другое' } }).catch(() => {});
+    expect(asked[0]?.rows.length ?? 0).toBeLessThanOrEqual(1);
+  });
+  it('different changes go in together or not at all', async () => {
+    const { d, call, id, rec, asked } = await open();
+    const lev = id(LEV);
+    const father = d.model().guidOf(T.Person, d.model().father(rec(lev))!)!;
+    const other = d.model().layer.persons.map((p) => p.meta.guid).find((g) => g !== lev && g !== father)!;
+    const up = (i: string, args: object) => ({ tool: 'update_person', args: { id: i, ...args } });
+    for (const [changes, why] of [
+      [[up(lev, { occupation: 'а' }), up(other, { birth_date: 'когда-то' })], /№ 2, update_person: Не понял дату/],
+      [[up(lev, { occupation: 'а' }), up(lev, { name: 'б' })], /об одной записи/],
+      [[{ tool: 'add_person', args: { name: 'А', relative_id: lev, relation: 'father' } }, up(lev, { birth_date: '1800' })], /об одной записи/],
+      [[up(lev, { nme: 'а' })], /№ 1, update_person: unknown argument nme/], [[{ tool: 'delete_record', args: { id: lev } }], /one of/], [[], /пустой/],
+      [[up(father, { father_id: other }), up(other, { father_id: lev })], /собственным предком|потомок|разного/],
+    ] as const) await expect(call('change_many', { changes }), JSON.stringify(changes)).rejects.toThrow(why);
+    for (const [args, why] of [[{ set: { dead: true } }, /where или ids/], [{ where: {}, set: { dead: true } }, /Условия не указаны/], [{ where: { sex: 'male' }, set: {} }, /set пустой/], [{ where: { sex: 'male' }, set: { birth_date: 'ой' } }, /^Ничего не сделано, сначала исправьте:\nНе понял дату «ой»[^\n]*$/], [{ where: { born: 1 }, set: { dead: true } }, /unknown argument where\.born/]] as const) await expect(call('update_people', args)).rejects.toThrow(why);
+    expect(asked).toEqual([]);
+    expect(d.dirty).toBe(false);
+    const said = await call('change_many', { changes: [up(lev, { occupation: 'офицер' }), up(other, { occupation: 'лекарь' }), { tool: 'add_person', args: { name: 'Дитя', relative_id: lev, relation: 'son' } }, { tool: 'add_event', args: { type: 'Служба в армии', participants: [{ person_id: lev }] } }, { tool: 'add_source', args: { to_id: lev, source: 'Книга' } }, { tool: 'add_source', args: { to_id: other, source: 'Книга', position: 'л. 1' } }] });
+    expect(said).toMatch(/Внесено правок: 6[^]*Новые записи:\n- .*Дитя/);
+    const m = d.model();
+    expect([m.str(T.Person, rec(lev), F.Occupation), m.str(T.Person, rec(other), F.Occupation)]).toEqual(['офицер', 'лекарь']);
+    expect(m.layer.sources.filter((s) => m.sourceTitle(s.meta.recId) === 'Книга')).toHaveLength(1);
+    expect(m.citationsOf(T.Person, rec(other)).at(-1)).toBeDefined();
+    await call('undo_last');
+    expect(d.model().persons.size).toBe(53);
+  });
+  it('a thousand people take seconds', async () => {
+    const { d, call } = await open();
+    await call('change_many', { changes: Array.from({ length: 1000 }, (_, i) => ({ tool: 'add_person', args: { name: `Имя${i}`, birth_date: '1850' } })) });
+    const t = Date.now();
+    expect(await call('update_people', { where: { name: 'Имя', born_to: 1940 }, set: { dead: true } })).toContain('Внесено правок: 1000');
+    console.log('1000 people, ms:', Date.now() - t);
+    expect(Date.now() - t).toBeLessThan(15_000);
+    await d.save();
+  }, 60_000);
 });
 
 it('schemas are valid and arguments are checked', () => {

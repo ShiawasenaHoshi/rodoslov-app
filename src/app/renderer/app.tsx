@@ -1,3 +1,4 @@
+import { AskMany } from './ask-many.tsx';
 import { Component, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { T } from '../../model/fields.ts';
@@ -120,6 +121,7 @@ export function App({ recent, problem }: { recent: string[]; problem: string | n
           : section === 'tree' ? <TreeSection /> : section === 'reports' ? <ReportsSection /> : section === 'calendar' ? <CalendarSection /> : section === 'stats' ? <StatsSection /> : section === 'checks' ? <ChecksSection /> : <DuplicatesSection />}</Guard>
       <Guard name={a.sel?.guid ?? ''}><Inspector /></Guard>
     </div>}
+    <AskMany />
     {dialogs.map((d, i) => <Guard key={`${i}-${d.kind}`} name={d.kind} dialog={hide}>{((): ReactNode => { const k = `${i}-${d.kind}`; const close = hide; switch (d.kind) {
       case 'settings': return <SettingsDialog key={k} onClose={close} check={() => { close(); updates.act('check'); }} />;
       case 'news': return <NewsDialog key={k} u={updates} onClose={close} />;

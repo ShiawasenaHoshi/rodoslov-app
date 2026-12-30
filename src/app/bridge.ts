@@ -1,3 +1,4 @@
+import type { ManyQuestion } from '../assistant/assistant.ts';
 import type { GeneryLayer } from '../core/atdb/genery-layer.ts';
 import type { Outside } from '../core/rodo/seal.ts';
 import type { Author, ChangeRow } from '../core/rodo/sign.ts';
@@ -128,6 +129,10 @@ export interface Bridge extends Api {
   onState(fn: (state: DocState | null) => void): () => void;
   /** Scans being packed; done equals all at the end. */
   onProgress(fn: (p: { done: number; all: number }) => void): () => void;
+  /** A question of the assistant about many records; null takes it off the screen. */
+  onAsk(fn: (q: (ManyQuestion & { id: number }) | null) => void): () => void;
+  /** Which rows to change; null is a no. */
+  answerAsk(id: number, keep: number[] | null): Promise<void>;
   onAssistant(fn: (news: AssistantNews) => void): () => void;
 }
 
