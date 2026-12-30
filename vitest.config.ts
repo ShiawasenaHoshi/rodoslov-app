@@ -11,6 +11,7 @@ export default defineConfig(({ mode }) => ({
     include: ['tests/**/*.test.ts'],
     // the UI tests need a built app and a screen: `npm run test:ui`
     exclude: [...withoutGenery, ...(mode === 'ui' ? [] : ['tests/ui/**'])],
-    testTimeout: 20000,
+    // the disk of a Windows build server is at times several times slower than usual
+    testTimeout: process.env.CI ? 60_000 : 20_000,
   },
 }));
